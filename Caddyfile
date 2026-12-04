@@ -1,0 +1,60 @@
+# Caddyfile for SentraAI
+# Automatic HTTPS via Let's Encrypt
+# Replace sentryai.yourdomain.com with your actual domain
+
+{
+    admin off
+    email {$ACME_EMAIL}
+}
+
+{$N8N_HOST} {
+    # Security headers
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "geolocation=(), microphone=(), camera=()"
+    }
+
+    # Increase body size for webhook payloads
+    client_max_body_size 50M
+
+    # Proxy to n8n
+    reverse_proxy n8n:5678 {
+        transport http {
+            read_timeout 300s
+            write_timeout 300s
+        }
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
+    }
+
+    # WebSocket support for n8n UI
+    @websocket {
+        header Connection *Upgrade*
+        header Upgrade websocket
+    }
+    reverse_proxy @websocket n8n:5678 {
+        transport http {
+            read_timeout 3600s
+            write_timeout 3600s
+        }
+    }
+
+    # Health check endpoint (no auth)
+    @health path /healthz
+    respond @health "OK" 200
+
+    # Metrics endpoint (optional, restrict in production)
+    # @metrics path /metrics
+    # respond @metrics "Metrics available at n8n internal endpoint" 404
+}
+
+# Optional: Neo4j Browser (if you want web access)
+# neo4j.{$N8N_HOST} {
+#     reverse_proxy neo4j:7474
+# }

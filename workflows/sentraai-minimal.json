@@ -1,0 +1,302 @@
+{
+  "name": "SentraAI - SOC Alert Processing (Minimal)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wazuh/alert",
+        "responseMode": "responseNode",
+        "authentication": "none"
+      },
+      "id": "webhook",
+      "name": "Webhook - Alert Ingestion",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Extract IOCs from Wazuh alert\nconst alert = $json;\n\n// Regex patterns for IOC extraction\nconst ipRegex = /\\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\b/g;\nconst domainRegex = /\\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,}\\b/g;\nconst urlRegex = /https?:\\/\\/[^\\s\"'<>]+/g;\nconst hashRegex = /\\b[a-fA-F0-9]{32,64}\\b/g;\n\n// Extract from full_log and data fields\nconst fullLog = alert.full_log || '';\nconst dataStr = JSON.stringify(alert.data || '');\n\n// Combine all text sources\nconst allText = fullLog + ' ' + dataStr;\n\n// Extract IPs (exclude private/internal IPs)\nconst ips = [...new Set(allText.match(ipRegex) || [])]\n  .filter(ip => !ip.startsWith('192.168.') && !ip.startsWith('10.') && !ip.startsWith('172.16.') && !ip.startsWith('127.'));\n\n// Extract domains\nconst domains = [...new Set(allText.match(domainRegex) || [])]\n  .filter(d => !d.endsWith('.local') && !d.endsWith('.arpa'));\n\n// Extract URLs\nconst urls = [...new Set(allText.match(urlRegex) || [])];\n\n// Extract hashes (MD5=32, SHA1=40, SHA256=64)\nconst hashes = [...new Set(allText.match(hashRegex) || [])]\n  .filter(h => [32, 40, 64].includes(h.length));\n\n// Build result\nconst result = {\n  ...alert,\n  iocs: {\n    ips,\n    domains,\n    urls,\n    hashes,\n  },\n  ioc_count: ips.length + domains.length + urls.length + hashes.length,\n  alert_id: alert.id,\n};\n\nreturn [result];"
+      },
+      "id": "extract-iocs",
+      "name": "Extract IOCs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [480, 300]
+    },
+    {
+      "parameters": {
+        "operation": "removeItemsSeenInPreviousExecutions",
+        "key": "alert_id",
+        "options": {
+          "reset": false
+        }
+      },
+      "id": "remove-duplicates",
+      "name": "Remove Duplicates",
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [720, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.ioc_count }}",
+              "operation": ">",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "id": "has-iocs",
+      "name": "Has IOCs?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [960, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "risk_level",
+              "name": "risk_level",
+              "value": "Low",
+              "type": "string"
+            },
+            {
+              "id": "risk_score",
+              "name": "risk_score",
+              "value": 20,
+              "type": "number"
+            },
+            {
+              "id": "summary",
+              "name": "summary",
+              "value": "No IOCs found in alert. Policy violation or false positive.",
+              "type": "string"
+            },
+            {
+              "id": "findings",
+              "name": "findings",
+              "value": "[{\"type\":\"False Positive\",\"description\":\"No external IOCs detected\",\"evidence\":\"Alert triggered but no malicious indicators found\",\"confidence\":\"High\"}]",
+              "type": "json"
+            },
+            {
+              "id": "recommended_actions",
+              "name": "recommended_actions",
+              "value": "[\"Review alert rule tuning\",\"Document as false positive\"]",
+              "type": "json"
+            },
+            {
+              "id": "mitre_mapping",
+              "name": "mitre_mapping",
+              "value": "[]",
+              "type": "json"
+            },
+            {
+              "id": "uncertainty_notes",
+              "name": "uncertainty_notes",
+              "value": "No threat intelligence available without IOCs",
+              "type": "string"
+            },
+            {
+              "id": "report_id",
+              "name": "report_id",
+              "value": "={{ 'rpt-' + $now.format('yyyyMMddHHmmss') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "generate-report-no-iocs",
+      "name": "Generate Report - No IOCs",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1200, 100]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "risk_level",
+              "name": "risk_level",
+              "value": "={{ $json.risk_level || 'Medium' }}",
+              "type": "string"
+            },
+            {
+              "id": "risk_score",
+              "name": "risk_score",
+              "value": "={{ $json.risk_score || 50 }}",
+              "type": "number"
+            },
+            {
+              "id": "summary",
+              "name": "summary",
+              "value": "={{ $json.summary || 'Investigation completed with threat intelligence enrichment.' }}",
+              "type": "string"
+            },
+            {
+              "id": "findings",
+              "name": "findings",
+              "value": "={{ $json.findings || [] }}",
+              "type": "json"
+            },
+            {
+              "id": "recommended_actions",
+              "name": "recommended_actions",
+              "value": "={{ $json.recommended_actions || ['Review alert', 'Monitor for recurrence'] }}",
+              "type": "json"
+            },
+            {
+              "id": "mitre_mapping",
+              "name": "mitre_mapping",
+              "value": "={{ $json.mitre_mapping || [] }}",
+              "type": "json"
+            },
+            {
+              "id": "uncertainty_notes",
+              "name": "uncertainty_notes",
+              "value": "={{ $json.uncertainty_notes || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "report_id",
+              "name": "report_id",
+              "value": "={{ 'rpt-' + $now.format('yyyyMMddHHmmss') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "generate-report-iocs",
+      "name": "Generate Report - With IOCs",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1200, 500]
+    },
+    {
+      "parameters": {
+        "options": {},
+        "statusCode": 200,
+        "responseData": {
+          "json": {
+            "status": "accepted",
+            "report_id": "={{ $json.report_id }}",
+            "risk_level": "={{ $json.risk_level }}",
+            "message": "Alert processed successfully"
+          }
+        }
+      },
+      "id": "respond-success",
+      "name": "Respond to Webhook - Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1440, 300]
+    },
+    {
+      "parameters": {
+        "options": {},
+        "statusCode": 500,
+        "responseData": {
+          "json": {
+            "status": "error",
+            "message": "={{ $json.error?.message || 'Unknown error' }}",
+            "node": "={{ $json.error?.node || 'Unknown' }}"
+          }
+        }
+      },
+      "id": "respond-error",
+      "name": "Respond to Webhook - Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1440, 500]
+    }
+  ],
+  "connections": {
+    "Webhook - Alert Ingestion": {
+      "main": [
+        [
+          {
+            "node": "Extract IOCs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract IOCs": {
+      "main": [
+        [
+          {
+            "node": "Remove Duplicates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remove Duplicates": {
+      "main": [
+        [
+          {
+            "node": "Has IOCs?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has IOCs?": {
+      "main": [
+        [
+          {
+            "node": "Generate Report - With IOCs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Generate Report - No IOCs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Report - No IOCs": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook - Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Report - With IOCs": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook - Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1"
+}

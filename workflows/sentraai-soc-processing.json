@@ -1,0 +1,366 @@
+{
+  "name": "SentraAI SOC Alert Processing",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wazuh/alert",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "09dbf013-76c3-48f1-84c3-06f0fbcb0982",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "2ca75895-1abf-461b-b1ce-3cd732339311"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract IOCs from Wazuh alert\nconst alert = $input.item.json;\nconst fullLog = alert.full_log || alert.data?.full_log || JSON.stringify(alert);\n\n// Regex patterns for IOCs\nconst ipRegex = /\\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\\b/g;\nconst domainRegex = /\\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,}\\b/g;\nconst hashRegex = /\\b[a-fA-F0-9]{32,64}\\b/g;\nconst urlRegex = /https?:\\/\\/[^\\s\"'>\\]]+/g;\n\nconst ips = [...new Set(fullLog.match(ipRegex) || [])];\nconst domains = [...new Set(fullLog.match(domainRegex) || [])];\nconst hashes = [...new Set(fullLog.match(hashRegex) || [])];\nconst urls = [...new Set(fullLog.match(urlRegex) || [])];\n\n// Filter out private IPs and common false positives\nconst privateIpRanges = [\n  /^10\\./,\n  /^172\\.(1[6-9]|2[0-9]|3[0-1])\\./,\n  /^192\\.168\\./,\n  /^127\\./,\n  /^169\\.254\\./,\n  /^::1$/,\n  /^fe80::/i\n];\n\nconst isPrivateIp = (ip) => privateIpRanges.some(range => range.test(ip));\nconst publicIps = ips.filter(ip => !isPrivateIp(ip));\n\n// Filter common false positive domains\nconst commonDomains = [\"localhost\", \"example.com\", \"test.com\", \"google.com\", \"microsoft.com\", \"amazonaws.com\", \"cloudflare.com\"];\nconst filteredDomains = domains.filter(d => !commonDomains.includes(d.toLowerCase()));\n\nconst iocCount = publicIps.length + filteredDomains.length + hashes.length + urls.length;\n\nreturn [{\n  json: {\n    ...alert,\n    iocs: {\n      ips: publicIps,\n      domains: filteredDomains,\n      hashes: hashes,\n      urls: urls\n    },\n    ioc_count: iocCount,\n    alert_id: alert.id || `alert_${Date.now()}`\n  }\n}];"
+      },
+      "id": "c5796a93-2880-4ed6-8be6-bf26ab30ba01",
+      "name": "Extract IOCs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [256, 0]
+    },
+    {
+      "parameters": {},
+      "id": "a42c0631-75ac-4497-9e4a-704589f97027",
+      "name": "Remove Duplicates",
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 1,
+      "position": [512, 0]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "ac47c552-70eb-4d08-a71d-1a72f64bbdbc",
+      "name": "Normalize Fields",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [752, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://www.virustotal.com/api/v3/intelligence/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "a9701a28-10ef-4b64-abdf-592e7868a2e4",
+      "name": "VirusTotal Enrichment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1008, 0],
+      "disabled": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "OzRbtOfrOfBDoB1a",
+          "name": "virus api"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://api.abuseipdb.com/api/v2/check",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "d1577ac3-e27d-49ae-b828-4c769a3dbf06",
+      "name": "AbuseIPDB Enrichment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1008, 208],
+      "disabled": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "f4oA72J5jATIMnfI",
+          "name": "abuse ip"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://neo4j:7474/db/neo4j/tx/commit",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "options": {}
+      },
+      "id": "e07308fd-cd33-4a6c-b1a4-251dff84d99e",
+      "name": "Neo4j Correlation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1008, 400],
+      "disabled": true,
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "LkONmbqH7wMFyshm",
+          "name": "Unnamed credential"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "mergeByFields": {
+          "values": [{}]
+        },
+        "options": {}
+      },
+      "id": "a9fb3beb-61e3-4415-9885-ca05ac989b5f",
+      "name": "Merge Threat Intel",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [1264, 208]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "Investigate this security alert and produce a structured investigation report:\n\nAlert ID: {{= $json.alert_id }}\nTimestamp: {{= $json.timestamp }}\nRule: {{= $json.rule_description }} (Level: {{= $json.rule_level }})\nMITRE: {{= $json.mitre_id }} - {{= $json.mitre_technique }}\nAgent: {{= $json.agent_name }} ({{= $json.agent_ip }})\nSource IP: {{= $json.srcip }}\nUser: {{= $json.user }}\n\nExtracted IOCs:\n- IPs: {{= $json.iocs.ips.join(\", \") }}\n- Domains: {{= $json.iocs.domains.join(\", \") }}\n- Hashes: {{= $json.iocs.hashes.join(\", \") }}\n- URLs: {{= $json.iocs.urls.join(\", \") }}\n\nThreat Intelligence:\nVirusTotal: {{= $json.virusTotal || \"Not available\" }}\nAbuseIPDB: {{= $json.abuseIPDB || \"Not available\" }}\nNeo4j Correlations: {{= $json.neo4jCorrelation || \"None found\" }}",
+        "hasOutputParser": true,
+        "options": {
+          "systemMessage": "You are a Senior SOC Analyst with 15+ years of experience in threat hunting, incident response, and malware analysis. Your job is to investigate security alerts enriched with threat intelligence and produce a structured investigation report.\n\nYou have access to tools for:\n1. VirusTotal search - query additional IOCs\n2. AbuseIPDB check - check IP reputation\n3. Neo4j query - correlate with historical alerts\n\nGuidelines:\n- Be thorough but concise\n- Cite evidence for every finding\n- Map to MITRE ATT&CK where applicable\n- Assign confidence levels (High/Medium/Low)\n- Provide actionable recommendations\n- Note uncertainties honestly\n- Risk score 0-100, level: Critical (80-100), High (60-79), Medium (30-59), Low (0-29)",
+          "maxIterations": 10,
+          "returnIntermediateSteps": false
+        }
+      },
+      "id": "5124d7ad-c145-444b-ac9f-54a161d5bcfb",
+      "name": "AI Investigation Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [1472, 128]
+    },
+    {
+      "parameters": {
+        "options": {
+          "maxTokens": 4000,
+          "temperature": 0.3
+        }
+      },
+      "id": "54a00fd3-b182-4bd5-a754-cdc3a2f77589",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1,
+      "position": [1504, 368],
+      "credentials": {
+        "openAiApi": {
+          "id": "jEeg6PFTNggCn2qH",
+          "name": "OpenAI account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "contextWindowLength": 50
+      },
+      "id": "da11ddd4-a3ed-4ce1-b53b-31ce55268fd9",
+      "name": "Simple Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1,
+      "position": [1504, 608]
+    },
+    {
+      "parameters": {},
+      "id": "2abae8cf-edb3-4004-a952-bd7e2c174fb1",
+      "name": "Structured Output Parser",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1,
+      "position": [1504, 800]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json.ioc_count}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "binary",
+                "operation": "larger"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "94b2e16b-e397-4e77-968c-6d46edee06ce",
+      "name": "Has IOCs?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1760, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json.investigation?.risk_level}}",
+              "rightValue": "Critical",
+              "operator": {
+                "type": "binary",
+                "operation": "equal"
+              }
+            },
+            {
+              "leftValue": "={{$json.investigation?.risk_level}}",
+              "rightValue": "High",
+              "operator": {
+                "type": "binary",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "6a3d4f59-0c9d-466d-8094-fbdac76dc9e2",
+      "name": "High/Critical Risk?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1760, 400]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "443603ac-d59c-4319-bf92-ef856f21de9e",
+      "name": "Report High/Critical",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [2000, 0]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "fddb462c-b894-4242-9120-fad243d59764",
+      "name": "Report Low/Medium",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [2000, 208]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "be7f1e9b-8462-4815-bb79-b1ea20c863a6",
+      "name": "Report No IOCs",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [2000, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.yoursiem.com/alerts/{{$json.report_id}}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "e98a9230-1579-410e-bbc1-004da3275f61",
+      "name": "Store Report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2256, 208],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "16YxI2V1Z5sc8Qft",
+          "name": "seimapi"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "options": {}
+      },
+      "id": "c3a8102c-9b64-44e6-862a-a215fe248a78",
+      "name": "Respond to Webhook - Success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2512, 208]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "options": {}
+      },
+      "id": "f82ce61d-7b2f-4cb0-8e8b-992fecb2b022",
+      "name": "Respond to Webhook - Error",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2512, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Collect errors from all network nodes\nconst errors = [];\n\nfor (const item of $input.all()) {\n  if (item.error) {\n    errors.push({\n      node: item.error.node?.name || \"unknown\",\n      message: item.error.message,\n      timestamp: new Date().toISOString(),\n      alert_id: item.json?.alert_id\n    });\n  }\n}\n\nif (errors.length === 0) {\n  return [{ json: { status: \"no_errors\" } }];\n}\n\nreturn [{ json: { errors, status: \"error\" } }];"
+      },
+      "id": "40b90d56-6096-438e-a5ea-0beddbfcee77",
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2256, 400]
+    },
+    {
+      "id": "9b42487d-52e6-4bdf-aec6-0e2da4f477e3",
+      "name": "Generate Graph Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 600],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Generate graph data for dashboard visualization\nconst alerts = $input.all().map(item => item.json);\n\nconst nodes = [];\nconst edges = [];\nconst nodeMap = new Map();\n\nalerts.forEach((alert, idx) => {\n  const investigation = alert.investigation || {};\n  const alertId = alert.alert_id || `alert-${idx}`;\n  const riskLevel = investigation.risk_level || 'Low';\n  const riskScore = investigation.risk_score || 0;\n  \n  const riskColor = riskLevel === 'Critical' ? '#da3633' : \n                    riskLevel === 'High' ? '#d29922' : \n                    riskLevel === 'Medium' ? '#9e6a03' : '#238636';\n  \n  // Alert node\n  if (!nodeMap.has(alertId)) {\n    nodes.push({\n      id: alertId,\n      label: alert.rule_description || 'Alert',\n      title: 'Alert: ' + (alert.rule_description || 'Alert') + '\\nTime: ' + alert.timestamp + '\\nRisk: ' + riskLevel + ' (' + riskScore + '/100)\\nSource IP: ' + (alert.srcip || 'N/A') + '\\nUser: ' + (alert.user || 'N/A') + '\\nAgent: ' + (alert.agent_name || 'N/A') + '\\nMITRE: ' + (investigation.mitre_mapping?.map(m=>m.technique_id).join(', ') || 'N/A'),\n      group: 'Alert',\n      color: { background: '#1a0d0d', border: riskColor },\n      shape: 'box',\n      font: { size: 10, color: '#e6edf3' },\n      reportData: alert\n    });\n    nodeMap.set(alertId, alertId);\n  }\n  \n  // IOC nodes and edges\n  const allIocs = [...(alert.iocs?.ips||[]), ...(alert.iocs?.domains||[]), ...(alert.iocs?.hashes||[])];\n  allIocs.forEach(ioc => {\n    const iocId = `ioc-${ioc.replace(/[^a-zA-Z0-9]/g, '_')}`;\n    if (!nodeMap.has(iocId)) {\n      nodes.push({\n        id: iocId,\n        label: ioc.length > 20 ? ioc.substr(0,20)+'...' : ioc,\n        title: 'IOC: ' + ioc,\n        group: 'IOC',\n        color: { background: '#1b2d3d', border: '#58a6ff' },\n        shape: 'ellipse',\n        font: { size: 10, color: '#e6edf3' }\n      });\n      nodeMap.set(iocId, iocId);\n    }\n    edges.push({ from: alertId, to: iocId, color: { color: '#58a6ff', opacity: 0.5 }, dashes: true });\n  });\n  \n  // MITRE technique nodes\n  (investigation.mitre_mapping || []).forEach(m => {\n    const techId = `tech-${m.technique_id}`;\n    if (!nodeMap.has(techId)) {\n      nodes.push({\n        id: techId,\n        label: m.technique_id + '\\n' + m.technique_name,\n        title: m.technique_id + ' - ' + m.technique_name + '\\nTactic: ' + m.tactic,\n        group: 'MITRE',\n        color: { background: '#2d281b', border: '#d29922' },\n        shape: 'diamond',\n        font: { size: 10, color: '#e6edf3' }\n      });\n      nodeMap.set(techId, techId);\n    }\n    edges.push({ from: alertId, to: techId, color: { color: '#d29922', opacity: 0.5 }, dashes: true });\n  });\n});\n\n// Add correlations between alerts sharing IOCs\nconst iocToAlerts = new Map();\nalerts.forEach((alert, idx) => {\n  const alertId = alert.alert_id || `alert-${idx}`;\n  const allIocs = [...(alert.iocs?.ips||[]), ...(alert.iocs?.domains||[]), ...(alert.iocs?.hashes||[])];\n  allIocs.forEach(ioc => {\n    if (!iocToAlerts.has(ioc)) iocToAlerts.set(ioc, []);\n    iocToAlerts.get(ioc).push(alertId);\n  });\n});\n\niocToAlerts.forEach((alertIds, ioc) => {\n  if (alertIds.length > 1) {\n    for (let i = 0; i < alertIds.length; i++) {\n      for (let j = i+1; j < alertIds.length; j++) {\n        edges.push({ \n          from: alertIds[i], \n          to: alertIds[j], \n          label: 'shared IOC', \n          color: { color: '#d2a8ff', opacity: 0.6 }, \n          dashes: [5,5], \n          font: { size: 8, color: '#d2a8ff' } \n        });\n      }\n    }\n  }\n});\n\n// Remove duplicate edges\nconst uniqueEdges = edges.filter((edge, index, self) =>\n  index === self.findIndex(e => e.from === edge.from && e.to === edge.to)\n);\n\nreturn [{\n  json: {\n    ...alerts[0],\n    graph: { nodes, edges: uniqueEdges },\n    stats: {\n      total_alerts: alerts.length,\n      total_iocs: nodes.filter(n => n.group === 'IOC').length,\n      total_mitre: nodes.filter(n => n.group === 'MITRE').length,\n      total_correlations: uniqueEdges.length\n    }\n  }\n}];"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Extract IOCs", "type": "main", "index": 0 }]] },
+    "Extract IOCs": { "main": [[{ "node": "Remove Duplicates", "type": "main", "index": 0 }]] },
+    "Remove Duplicates": { "main": [[{ "node": "Normalize Fields", "type": "main", "index": 0 }]] },
+    "Normalize Fields": { "main": [[{ "node": "VirusTotal Enrichment", "type": "main", "index": 0 }, { "node": "AbuseIPDB Enrichment", "type": "main", "index": 0 }, { "node": "Neo4j Correlation", "type": "main", "index": 0 }]] },
+    "VirusTotal Enrichment": { "main": [[{ "node": "Merge Threat Intel", "type": "main", "index": 0 }, { "node": "Error Handler", "type": "main", "index": 0 }]] },
+    "AbuseIPDB Enrichment": { "main": [[{ "node": "Merge Threat Intel", "type": "main", "index": 1 }, { "node": "Error Handler", "type": "main", "index": 0 }]] },
+    "Neo4j Correlation": { "main": [[{ "node": "Error Handler", "type": "main", "index": 0 }]] },
+    "Merge Threat Intel": { "main": [[{ "node": "AI Investigation Agent", "type": "main", "index": 0 }]] },
+    "AI Investigation Agent": { "main": [[{ "node": "Has IOCs?", "type": "main", "index": 0 }, { "node": "Error Handler", "type": "main", "index": 0 }]] },
+    "Has IOCs?": { "main": [[{ "node": "High/Critical Risk?", "type": "main", "index": 0 }], [{ "node": "Report No IOCs", "type": "main", "index": 0 }]] },
+    "High/Critical Risk?": { "main": [[{ "node": "Report High/Critical", "type": "main", "index": 0 }], [{ "node": "Report Low/Medium", "type": "main", "index": 0 }]] },
+    "Report High/Critical": { "main": [[{ "node": "Error Handler", "type": "main", "index": 0 }, { "node": "Generate Graph Data", "type": "main", "index": 0 }]] },
+    "Report Low/Medium": { "main": [[{ "node": "Generate Graph Data", "type": "main", "index": 0 }]] },
+    "Report No IOCs": { "main": [[{ "node": "Generate Graph Data", "type": "main", "index": 0 }]] },
+    "Store Report": { "main": [[{ "node": "Respond to Webhook - Success", "type": "main", "index": 0 }, { "node": "Error Handler", "type": "main", "index": 0 }]] },
+    "Error Handler": { "main": [[{ "node": "Respond to Webhook - Error", "type": "main", "index": 0 }]] },
+    "OpenAI Chat Model": { "ai_languageModel": [[{ "node": "AI Investigation Agent", "type": "ai_languageModel", "index": 0 }]] },
+    "Simple Memory": { "ai_memory": [[{ "node": "AI Investigation Agent", "type": "ai_memory", "index": 0 }]] },
+    "Structured Output Parser": { "ai_outputParser": [[{ "node": "AI Investigation Agent", "type": "ai_outputParser", "index": 0 }]] },
+    "Generate Graph Data": { "main": [[{ "node": "Store Report", "type": "main", "index": 0 }, { "node": "Respond to Webhook - Success", "type": "main", "index": 0 }]] }
+  },
+  "activeVersion": {
+    "sameAsDraft": true
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "aiBuilderAssisted": true,
+    "builderVariant": "mcp"
+  }
+}

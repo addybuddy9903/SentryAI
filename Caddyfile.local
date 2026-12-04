@@ -1,0 +1,52 @@
+# Local development Caddyfile
+# Requires: mkcert -install && mkcert sentryai.local localhost 127.0.0.1 ::1
+# And: Add "127.0.0.1 sentryai.local" to C:\Windows\System32\drivers\etc\hosts (admin)
+
+{
+    admin off
+    # No email needed for local certs
+}
+
+sentryai.local {
+    tls sentryai.local.pem sentryai.local-key.pem
+
+    # Security headers (relaxed for local)
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+    }
+
+    client_max_body_size 50M
+
+    reverse_proxy n8n:5678 {
+        transport http {
+            read_timeout 300s
+            write_timeout 300s
+        }
+        header_up Host {host}
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
+    }
+
+    @websocket {
+        header Connection *Upgrade*
+        header Upgrade websocket
+    }
+    reverse_proxy @websocket n8n:5678 {
+        transport http {
+            read_timeout 3600s
+            write_timeout 3600s
+        }
+    }
+
+    @health path /healthz
+    respond @health "OK" 200
+}
+
+# Optional: Neo4j Browser at https://neo4j.local
+# neo4j.local {
+#     tls sentryai.local.pem sentryai.local-key.pem
+#     reverse_proxy neo4j:7474
+# }
