@@ -292,7 +292,24 @@
     {
       "parameters": {
         "respondWith": "json",
-        "options": {}
+        "options": {},
+        "responseData": {
+          "json": {
+            "status": "accepted",
+            "message": "Alert processed successfully",
+            "report_id": "={{ $json.report_id }}",
+            "risk_level": "={{ $json.risk_level }}",
+            "risk_score": "={{ $json.risk_score }}",
+            "summary": "={{ $json.summary }}",
+            "findings": "={{ $json.findings }}",
+            "mitre_mapping": "={{ $json.mitre_mapping }}",
+            "recommended_actions": "={{ $json.recommended_actions }}",
+            "uncertainty_notes": "={{ $json.uncertainty_notes }}",
+            "investigation": "={{ $json.investigation }}",
+            "graph": "={{ $json.graph }}",
+            "stats": "={{ $json.stats }}"
+          }
+        }
       },
       "id": "c3a8102c-9b64-44e6-862a-a215fe248a78",
       "name": "Respond to Webhook - Success",
@@ -303,7 +320,15 @@
     {
       "parameters": {
         "respondWith": "json",
-        "options": {}
+        "options": {},
+        "responseData": {
+          "json": {
+            "status": "error",
+            "message": "={{ $json.message || $json.error?.message || 'Unknown error' }}",
+            "node": "={{ $json.node || $json.error?.node || 'Unknown' }}",
+            "errors": "={{ $json.errors }}"
+          }
+        }
       },
       "id": "f82ce61d-7b2f-4cb0-8e8b-992fecb2b022",
       "name": "Respond to Webhook - Error",

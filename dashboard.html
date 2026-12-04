@@ -368,11 +368,17 @@
       showSimStatus('🚀 Sending alert to SentraAI webhook...');
 
       try {
+        // Use AbortController for timeout (workflow can take 60+ seconds)
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 120000); // 2 min timeout
+        
         const res = await fetch(url, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify(preset)
+          body: JSON.stringify(preset),
+          signal: controller.signal
         });
+        clearTimeout(timeoutId);
 
         let data;
         const text = await res.text();
@@ -381,24 +387,33 @@
 
         if (!res.ok) throw new Error(data.message || data.error || `HTTP ${res.status}`);
 
-        // Use webhook response directly (now includes graph data)
+        // Check if workflow actually completed successfully
+        if (data.status === 'error') {
+          throw new Error(data.message || 'Workflow returned error status');
+        }
+
+        // Use ONLY the real workflow response - NO mock generation
+        // The workflow now returns full investigation data in the webhook response
         const investigation = data.investigation || data;
-        const generatedInvestigation = generateInvestigation(preset);
-        const finalInvestigation = { ...generatedInvestigation, ...investigation };
+        
+        // Validate that we got real investigation data from the workflow
+        if (!investigation || !investigation.risk_level || !investigation.findings) {
+          throw new Error('Workflow did not return complete investigation data. Check n8n execution logs.');
+        }
 
         const report = {
-          ...finalInvestigation,
           ...preset,
+          ...investigation,
           timestamp: new Date().toISOString(),
           source_alert: preset,
-          report_id: finalInvestigation.report_id || data.report_id || `rpt-${Date.now()}`,
-          risk_level: finalInvestigation.risk_level || data.risk_level || 'Medium',
-          risk_score: finalInvestigation.risk_score || data.risk_score || 50,
-          summary: finalInvestigation.summary || data.summary || 'Investigation completed',
-          findings: finalInvestigation.findings || data.findings || [],
-          recommended_actions: finalInvestigation.recommended_actions || data.recommended_actions || ['Review alert', 'Monitor for recurrence'],
-          mitre_mapping: finalInvestigation.mitre_mapping || data.mitre_mapping || [],
-          uncertainty_notes: finalInvestigation.uncertainty_notes || data.uncertainty_notes || ''
+          report_id: investigation.report_id || data.report_id || `rpt-${Date.now()}`,
+          risk_level: investigation.risk_level,
+          risk_score: investigation.risk_score,
+          summary: investigation.summary,
+          findings: investigation.findings || [],
+          recommended_actions: investigation.recommended_actions || [],
+          mitre_mapping: investigation.mitre_mapping || [],
+          uncertainty_notes: investigation.uncertainty_notes || ''
         };
 
         const reports = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
