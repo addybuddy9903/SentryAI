@@ -2,27 +2,6 @@
 # Usage: docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
 
 services:
-  caddy:
-    image: caddy:2-alpine
-    container_name: sentryai-caddy-local
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    volumes:
-      - ./Caddyfile.local:/etc/caddy/Caddyfile:ro
-      - ./sentryai.local.pem:/etc/caddy/sentryai.local.pem:ro
-      - ./sentryai.local-key.pem:/etc/caddy/sentryai.local-key.pem:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    environment:
-      - ACME_EMAIL=
-    networks:
-      - sentryai-network
-    depends_on:
-      - n8n
-
   n8n:
     environment:
       - N8N_HOST=sentryai.local
@@ -40,5 +19,3 @@ networks:
   sentryai-network:
 
 volumes:
-  caddy_data:
-  caddy_config:

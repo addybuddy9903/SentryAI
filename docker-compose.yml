@@ -2,36 +2,14 @@ version: '3.8'
 
 services:
   # ============================================
-  # Reverse Proxy - Caddy (Auto HTTPS via Let's Encrypt)
-  # ============================================
-  caddy:
-    image: caddy:2-alpine
-    container_name: sentryai-caddy
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    environment:
-      - ACME_EMAIL=${ACME_EMAIL}
-    networks:
-      - sentryai-network
-    depends_on:
-      - n8n
-
-  # ============================================
-  # n8n Workflow Engine (Queue Mode)
+  # n8n Workflow Engine (Standalone Mode)
   # ============================================
   n8n:
     image: n8nio/n8n:latest
     container_name: sentryai-n8n
     restart: unless-stopped
     environment:
-      # Core - LOCAL CONFIG
+      # Core
       - N8N_HOST=localhost
       - N8N_PROTOCOL=http
       - N8N_PORT=5678
@@ -54,12 +32,8 @@ services:
       - DB_POSTGRESDB_USER=${POSTGRES_USER}
       - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
 
-      # Queue Mode (Redis)
-      - EXECUTIONS_MODE=queue
-      - QUEUE_BULL_REDIS_HOST=redis
-      - QUEUE_BULL_REDIS_PORT=6379
-      - QUEUE_BULL_REDIS_PASSWORD=${REDIS_PASSWORD}
-      - QUEUE_BULL_REDIS_DB=0
+      # Standalone Mode (no Redis queue)
+      - EXECUTIONS_MODE=regular
 
       # Security (HTTP = no secure cookie)
       - N8N_SECURE_COOKIE=false
@@ -95,45 +69,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://localhost:5678/healthz"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 30s
-
-  # ============================================
-  # n8n Worker (for Queue Mode execution)
-  # ============================================
-  n8n-worker:
-    image: n8nio/n8n:latest
-    container_name: sentryai-n8n-worker
-    restart: unless-stopped
-    command: worker
-    environment:
-      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
-      - DB_TYPE=postgresdb
-      - DB_POSTGRESDB_HOST=postgres
-      - DB_POSTGRESDB_PORT=5432
-      - DB_POSTGRESDB_DATABASE=${POSTGRES_DB}
-      - DB_POSTGRESDB_USER=${POSTGRES_USER}
-      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
-      - QUEUE_BULL_REDIS_HOST=redis
-      - QUEUE_BULL_REDIS_PORT=6379
-      - QUEUE_BULL_REDIS_PASSWORD=${REDIS_PASSWORD}
-      - QUEUE_BULL_REDIS_DB=0
-      - EXECUTIONS_MODE=queue
-      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-UTC}
-      - TZ=${GENERIC_TIMEZONE:-UTC}
-    networks:
-      - sentryai-network
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
 
   # ============================================
   # PostgreSQL - n8n Database
@@ -158,24 +99,6 @@ services:
       retries: 5
 
   # ============================================
-  # Redis - Queue for n8n
-  # ============================================
-  redis:
-    image: redis:7-alpine
-    container_name: sentryai-redis
-    restart: unless-stopped
-    command: redis-server --requirepass ${REDIS_PASSWORD} --maxmemory 256mb --maxmemory-policy allkeys-lru
-    volumes:
-      - redis_data:/data
-    networks:
-      - sentryai-network
-    healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  # ============================================
   # Neo4j - Graph Database for Alert Correlation
   # ============================================
   neo4j:
@@ -194,8 +117,6 @@ services:
     volumes:
       - neo4j_data:/data
       - neo4j_logs:/logs
-      - neo4j_import:/var/lib/neo4j/import
-      - ./neo4j/init.cypher:/var/lib/neo4j/import/init.cypher:ro
     networks:
       - sentryai-network
     ports:
@@ -240,11 +161,7 @@ networks:
 # Top-level Volumes (NOT under any service)
 # ============================================
 volumes:
-  caddy_data:
-  caddy_config:
   n8n_data:
   postgres_data:
-  redis_data:
   neo4j_data:
   neo4j_logs:
-  neo4j_import:

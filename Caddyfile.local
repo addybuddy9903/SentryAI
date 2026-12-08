@@ -8,15 +8,13 @@
 }
 
 sentryai.local {
-    tls sentryai.local.pem sentryai.local-key.pem
+    tls /etc/caddy/sentryai.local.pfx "temp"
 
     # Security headers (relaxed for local)
     header {
         X-Content-Type-Options "nosniff"
         X-Frame-Options "SAMEORIGIN"
     }
-
-    client_max_body_size 50M
 
     reverse_proxy n8n:5678 {
         transport http {
