@@ -1,0 +1,957 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wazuh SIEM Alert Simulator & Webhook Dispatcher</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            soc: {
+              bg: '#090d16',
+              panel: '#0f1623',
+              card: '#151e2e',
+              border: '#1f2d42',
+              accent: '#00a9e0',
+              accentHover: '#0284c7',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    /* Custom scrollbar for SOC dark aesthetic */
+    ::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #090d16;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #1f2d42;
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #334155;
+    }
+    @keyframes pulse-border {
+      0%, 100% { border-color: rgba(0, 169, 224, 0.4); }
+      50% { border-color: rgba(0, 169, 224, 0.9); }
+    }
+    .streaming-active {
+      animation: pulse-border 1.5s infinite;
+    }
+  </style>
+</head>
+<body class="bg-soc-bg text-slate-200 font-sans antialiased min-h-screen flex flex-col selection:bg-sky-500/30 selection:text-sky-200">
+
+  <!-- Toast Container (Replaces alert()) -->
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- JSON Inspector / Editor Modal -->
+  <div id="json-modal" class="fixed inset-0 z-40 hidden bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-soc-panel border border-soc-border rounded-xl shadow-2xl w-full max-w-3xl flex flex-col max-h-[90vh] overflow-hidden">
+      <div class="flex items-center justify-between px-5 py-4 border-b border-soc-border bg-soc-card/60">
+        <div class="flex items-center gap-2.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-sky-400"></span>
+          <h3 id="modal-title" class="font-semibold text-white text-sm sm:text-base">Inspect & Edit Wazuh Alert Payload</h3>
+        </div>
+        <button onclick="closeJsonModal()" class="text-slate-400 hover:text-white p-1.5 rounded-lg hover:bg-slate-800 transition">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="p-4 sm:p-5 flex-1 overflow-y-auto space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+          <span>Modify raw JSON fields below. Changes are validated before saving.</span>
+          <button onclick="resetCurrentAlertPayload()" class="text-sky-400 hover:text-sky-300 underline font-medium">Reset to Default Schema</button>
+        </div>
+        <textarea id="json-editor-textarea" spellcheck="false" class="w-full h-80 sm:h-96 bg-[#070a11] text-emerald-300 font-mono text-xs p-4 rounded-lg border border-soc-border focus:outline-none focus:border-sky-500 leading-relaxed resize-none"></textarea>
+        <div id="json-error-msg" class="hidden text-xs text-rose-400 bg-rose-950/50 border border-rose-800/60 px-3 py-2 rounded-lg font-mono"></div>
+      </div>
+      <div class="px-5 py-3.5 border-t border-soc-border bg-soc-card/60 flex flex-wrap items-center justify-end gap-3">
+        <button onclick="closeJsonModal()" class="px-4 py-2 rounded-lg text-xs sm:text-sm font-medium text-slate-300 hover:bg-slate-800 transition">Cancel</button>
+        <button onclick="saveJsonModal()" class="px-4 py-2 rounded-lg text-xs sm:text-sm font-medium bg-slate-700 hover:bg-slate-600 text-white transition">Save Payload</button>
+        <button onclick="saveAndSendJsonModal()" class="px-4 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-sky-600 hover:bg-sky-500 text-white shadow-lg shadow-sky-900/30 transition flex items-center gap-1.5">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/></svg>
+          Save & Dispatch Now
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Top Navigation Header -->
+  <header class="border-b border-soc-border bg-soc-panel/90 backdrop-blur-md sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+      <!-- Brand / Title -->
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-lg bg-gradient-to-br from-sky-500 to-blue-700 flex items-center justify-center shadow-lg shadow-sky-500/20">
+            <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/>
+            </svg>
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <h1 class="font-bold text-white text-base sm:text-lg tracking-tight">WAZUH <span class="text-sky-400 font-semibold">SIEM DISPATCHER</span></h1>
+              <span class="hidden sm:inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-sky-500/10 text-sky-400 border border-sky-500/20">v4.9 TELEMETRY</span>
+            </div>
+            <p class="text-xs text-slate-400">Security Alert Generator & Webhook Forwarder</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- View Switcher Tabs -->
+      <div class="flex flex-wrap items-center gap-2 self-start lg:self-auto w-full sm:w-auto">
+        <button id="btn-header-restart" onclick="restartSimulation()" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white shadow-lg shadow-emerald-900/30 transition flex items-center gap-1.5">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          <span id="header-restart-label">Restart Simulation</span>
+        </button>
+
+        <div class="flex items-center bg-soc-bg p-1 rounded-xl border border-soc-border flex-1 sm:flex-initial">
+          <button id="tab-split" onclick="switchView('split')" class="flex-1 sm:flex-initial px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-2 bg-soc-card text-white shadow border border-soc-border">
+            <svg class="w-4 h-4 text-purple-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17V7m0 10a2 2 0 01-2 2H5a2 2 0 01-2-2V7a2 2 0 012-2h2a2 2 0 012 2m0 10a2 2 0 002 2h2a2 2 0 002-2M9 7a2 2 0 012-2h2a2 2 0 012 2m0 10V7"/></svg>
+            Split SOC View
+          </button>
+          <button id="tab-sender" onclick="switchView('sender')" class="flex-1 sm:flex-initial px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-2 text-slate-400 hover:text-white">
+            <svg class="w-4 h-4 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"/></svg>
+            1. Alert Sender
+          </button>
+          <button id="tab-receiver" onclick="switchView('receiver')" class="flex-1 sm:flex-initial px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-2 text-slate-400 hover:text-white">
+            <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14M5 12a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v4a2 2 0 01-2 2M5 12a2 2 0 00-2 2v4a2 2 0 002 2h14a2 2 0 002-2v-4a2 2 0 00-2-2m-2-4h.01M17 16h.01"/></svg>
+            2. Target Receiver Site
+            <span id="receiver-badge" class="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">0</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+    <div id="workspace-grid" class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+
+      <!-- ========================================================= -->
+      <!-- VIEW 1: ALERT SIMULATOR & WEBHOOK SENDER (FRONTEND)       -->
+      <!-- ========================================================= -->
+      <section id="sender-section" class="space-y-6">
+        
+        <!-- Webhook Target & Dispatch Control Panel -->
+        <div id="dispatch-control-card" class="bg-soc-panel border border-soc-border rounded-xl p-4 sm:p-6 shadow-xl transition-colors">
+          <div class="flex flex-col md:flex-row md:items-center justify-between gap-2 pb-4 mb-5 border-b border-soc-border">
+            <div>
+              <h2 class="text-base sm:text-lg font-semibold text-white flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span>
+                Webhook Destination & Dispatch Controls
+              </h2>
+              <p class="text-xs text-slate-400 mt-0.5">Configure target endpoint to POST Wazuh JSON alerts via HTTP requests or test with the built-in receiver.</p>
+            </div>
+            <div class="flex items-center gap-2">
+              <span id="stream-status-pill" class="hidden px-2.5 py-1 rounded-full text-xs font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30 flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-sky-400 animate-ping"></span>
+                <span id="stream-status-text">Streaming 1/10...</span>
+              </span>
+            </div>
+          </div>
+
+          <!-- Visual Progress Bar for Active Stream -->
+          <div id="stream-progress-wrapper" class="hidden mb-4">
+            <div class="flex items-center justify-between text-[11px] font-mono text-sky-300 mb-1">
+              <span id="stream-progress-label">Active Telemetry Stream</span>
+              <span id="stream-progress-pct">0%</span>
+            </div>
+            <div class="w-full h-1.5 bg-soc-bg rounded-full overflow-hidden border border-soc-border">
+              <div id="stream-progress-bar" class="h-full bg-gradient-to-r from-sky-500 to-emerald-400 transition-all duration-300" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <!-- Destination Mode Selector -->
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 mb-4">
+            <div class="lg:col-span-4">
+              <label class="block text-xs font-medium text-slate-300 mb-1.5">Target Mode</label>
+              <select id="target-mode" onchange="handleTargetModeChange()" class="w-full bg-soc-bg border border-soc-border rounded-lg px-3 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-500">
+                <option value="simulated">Built-in Target Receiver Site (Internal SOC)</option>
+                <option value="external">External Webhook URL (webhook.site / API)</option>
+                <option value="both">Dual Dispatch (Both Built-in + External URL)</option>
+              </select>
+            </div>
+
+            <div class="lg:col-span-8">
+              <label class="block text-xs font-medium text-slate-300 mb-1.5 flex items-center justify-between">
+                <span>Destination Endpoint URL</span>
+                <span id="endpoint-hint" class="text-[11px] text-sky-400 font-mono">Internal loopback active</span>
+              </label>
+              <div class="flex flex-col sm:flex-row gap-2">
+                <div class="relative flex-1">
+                  <span class="absolute inset-y-0 left-0 pl-3 flex items-center text-xs font-mono font-bold text-emerald-400">POST</span>
+                  <input id="webhook-url" type="url" value="https://soc-receiver.internal/api/wazuh-alerts" readonly
+                    placeholder="https://webhook.site/your-unique-uuid"
+                    class="w-full bg-soc-bg border border-soc-border rounded-lg pl-14 pr-3 py-2.5 text-xs sm:text-sm font-mono text-slate-300 focus:outline-none focus:border-sky-500 transition" />
+                </div>
+                <button onclick="toggleHeadersDrawer()" class="px-3.5 py-2.5 rounded-lg bg-soc-card hover:bg-slate-800 border border-soc-border text-xs font-medium text-slate-300 flex items-center justify-center gap-1.5 transition shrink-0">
+                  <svg class="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                  HTTP Headers
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Collapsible Custom HTTP Headers Drawer -->
+          <div id="headers-drawer" class="hidden mb-4 p-4 rounded-lg bg-soc-bg border border-soc-border space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold text-slate-300">Custom HTTP Request Headers</span>
+              <span class="text-[11px] text-slate-400 font-mono">Sent with every POST webhook</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Header 1 (Auth / API Key)</label>
+                <div class="flex gap-2">
+                  <input id="header-key-1" type="text" value="Authorization" class="w-2/5 bg-soc-panel border border-soc-border rounded px-2.5 py-1.5 text-xs font-mono text-slate-300 focus:outline-none focus:border-sky-500" />
+                  <input id="header-val-1" type="text" value="Bearer wazuh-siem-token-9941" class="w-3/5 bg-soc-panel border border-soc-border rounded px-2.5 py-1.5 text-xs font-mono text-slate-300 focus:outline-none focus:border-sky-500" />
+                </div>
+              </div>
+              <div>
+                <label class="block text-[11px] text-slate-400 mb-1">Header 2 (Source Identifier)</label>
+                <div class="flex gap-2">
+                  <input id="header-key-2" type="text" value="X-Wazuh-Manager" class="w-2/5 bg-soc-panel border border-soc-border rounded px-2.5 py-1.5 text-xs font-mono text-slate-300 focus:outline-none focus:border-sky-500" />
+                  <input id="header-val-2" type="text" value="wazuh-master-01" class="w-3/5 bg-soc-panel border border-soc-border rounded px-2.5 py-1.5 text-xs font-mono text-slate-300 focus:outline-none focus:border-sky-500" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- External Webhook Info Banner -->
+          <div id="external-tip-banner" class="hidden mb-4 p-3 rounded-lg bg-amber-950/30 border border-amber-700/40 text-xs text-amber-200/90 flex items-start gap-2.5">
+            <svg class="w-4 h-4 text-amber-400 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            <div>
+              <strong>External Endpoint Tip:</strong> You can test with a free URL from <code class="bg-black/40 px-1.5 py-0.5 rounded text-amber-300">webhook.site</code> or your own backend API. Note that some external APIs without <code class="bg-black/40 px-1 py-0.5 rounded">Access-Control-Allow-Origin: *</code> headers may trigger a browser CORS block even if the server receives the payload.
+            </div>
+          </div>
+
+          <!-- Primary Batch Dispatch Action Buttons -->
+          <div class="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <div class="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+              <button id="btn-start-sim" onclick="restartSimulation()" class="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-semibold text-xs sm:text-sm shadow-lg shadow-emerald-900/30 transition flex items-center justify-center gap-2">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                <span>Start / Restart Simulation</span>
+              </button>
+              <button id="btn-burst" onclick="sendAllBurst()" class="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 active:scale-[0.99] text-white font-semibold text-xs sm:text-sm shadow-lg shadow-sky-900/30 transition flex items-center justify-center gap-2">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                Send All 10 (Burst)
+              </button>
+              <button id="btn-stream" onclick="toggleStreamAlerts()" class="flex-1 sm:flex-initial px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 active:scale-[0.99] text-white font-semibold text-xs sm:text-sm shadow-lg shadow-indigo-900/30 transition flex items-center justify-center gap-2">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                <span id="btn-stream-label">Stream 10 Alerts (1/sec)</span>
+              </button>
+            </div>
+            <div class="flex items-center gap-2 text-xs text-slate-400">
+              <span>Dispatched: <strong id="total-sent-count" class="text-white font-mono">0</strong></span>
+              <span>•</span>
+              <button onclick="clearDispatchLog()" class="text-slate-400 hover:text-rose-400 transition">Clear Log</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 10 Curated Wazuh Security Alerts Queue -->
+        <div class="bg-soc-panel border border-soc-border rounded-xl overflow-hidden shadow-xl">
+          <div class="px-4 sm:px-6 py-4 border-b border-soc-border flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-soc-card/40">
+            <div>
+              <h3 class="font-semibold text-white text-sm sm:text-base">Wazuh Alert Queue (10 Curated Scenarios)</h3>
+              <p class="text-xs text-slate-400">Authentic Wazuh JSON schema with Rule IDs, MITRE ATT&CK techniques, and Syscheck/Rootcheck telemetry.</p>
+            </div>
+            <span class="text-xs font-mono text-slate-400 bg-soc-bg px-2.5 py-1 rounded border border-soc-border self-start sm:self-auto">
+              Schema: wazuh-alerts-4.x
+            </span>
+          </div>
+
+          <div id="alerts-list-container" class="divide-y divide-soc-border">
+            <!-- Dynamically populated with 10 Wazuh alerts -->
+          </div>
+        </div>
+
+        <!-- Real-Time HTTP Dispatch Log -->
+        <div class="bg-soc-panel border border-soc-border rounded-xl overflow-hidden shadow-xl">
+          <div class="px-4 sm:px-6 py-3.5 border-b border-soc-border flex items-center justify-between bg-soc-card/40">
+            <div class="flex items-center gap-2">
+              <svg class="w-4 h-4 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 9l3 3-3 3m5 0h3M5 20h14a2 2 0 002-2V6a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+              <h3 class="font-semibold text-white text-sm">Outbound Webhook Dispatch Log</h3>
+            </div>
+            <span class="text-[11px] font-mono text-slate-400">Live HTTP Telemetry</span>
+          </div>
+          <div id="dispatch-log-container" class="p-4 max-h-64 overflow-y-auto font-mono text-xs space-y-2 bg-[#070a11]">
+            <div class="text-slate-500 italic">Ready. Click "Send All 10 Alerts" or dispatch an individual alert to view HTTP responses...</div>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- ========================================================= -->
+      <!-- VIEW 2: SIMULATED TARGET RECEIVER WEBSITE (SOC INGESTOR)  -->
+      <!-- ========================================================= -->
+      <section id="receiver-section" class="space-y-6">
+        
+        <!-- Simulated Browser Bar representing the second website -->
+        <div id="receiver-browser-card" class="bg-soc-panel border border-emerald-500/30 rounded-xl overflow-hidden shadow-2xl transition-all duration-300">
+          <div class="bg-[#070b12] px-4 py-2.5 border-b border-soc-border flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full bg-rose-500/80"></span>
+              <span class="w-2.5 h-2.5 rounded-full bg-amber-500/80"></span>
+              <span class="w-2.5 h-2.5 rounded-full bg-emerald-500/80"></span>
+              <div class="ml-2 flex items-center gap-2 bg-soc-card px-3 py-1 rounded-md border border-soc-border text-xs font-mono text-emerald-400">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"/></svg>
+                <span>https://soc-receiver.internal/api/wazuh-alerts</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="inline-flex items-center gap-1.5 text-[11px] font-mono text-emerald-400 bg-emerald-950/50 border border-emerald-700/40 px-2.5 py-0.5 rounded-full">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
+                LISTENING ON PORT 443
+              </span>
+            </div>
+          </div>
+
+          <div class="p-4 sm:p-6 space-y-6">
+            <!-- Receiver Header & Actions -->
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-soc-border">
+              <div>
+                <h2 class="text-base sm:text-lg font-bold text-white flex items-center gap-2">
+                  Target SIEM Receiver Dashboard
+                </h2>
+                <p class="text-xs text-slate-400 mt-0.5">External webhook ingestion portal capturing incoming Wazuh JSON payloads in real time.</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2">
+                <button onclick="exportReceivedJson()" class="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition flex items-center gap-1.5 shadow-lg shadow-emerald-900/20">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                  Export Received JSON
+                </button>
+                <button onclick="clearReceiverAlerts()" class="px-3 py-2 rounded-lg bg-soc-card hover:bg-rose-950/50 border border-soc-border hover:border-rose-800/60 text-slate-300 hover:text-rose-300 text-xs font-medium transition">
+                  Purge Inbox
+                </button>
+              </div>
+            </div>
+
+            <!-- Live Receiver Metrics -->
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+              <div class="bg-soc-card/70 border border-soc-border rounded-xl p-4">
+                <div class="text-xs text-slate-400 font-medium">Total Alerts Ingested</div>
+                <div id="stat-total-received" class="text-2xl font-bold text-white font-mono mt-1">0</div>
+                <div class="text-[11px] text-emerald-400 mt-1 font-mono">HTTP 200 OK Webhook</div>
+              </div>
+              <div class="bg-soc-card/70 border border-soc-border rounded-xl p-4">
+                <div class="text-xs text-slate-400 font-medium">Critical Severity (Lvl ≥ 11)</div>
+                <div id="stat-critical-received" class="text-2xl font-bold text-rose-400 font-mono mt-1">0</div>
+                <div class="text-[11px] text-slate-400 mt-1">Immediate SOC Triage</div>
+              </div>
+              <div class="bg-soc-card/70 border border-soc-border rounded-xl p-4">
+                <div class="text-xs text-slate-400 font-medium">Top Targeted Agent</div>
+                <div id="stat-top-agent" class="text-base sm:text-lg font-bold text-sky-400 font-mono mt-1.5 truncate">—</div>
+                <div id="stat-top-agent-count" class="text-[11px] text-slate-400 mt-1">Awaiting telemetry</div>
+              </div>
+            </div>
+
+            <!-- Incoming Alert Feed -->
+            <div>
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400">Ingested Webhook Stream</h3>
+                <span class="text-xs text-slate-500">Click any alert card to expand raw JSON</span>
+              </div>
+
+              <div id="received-alerts-container" class="space-y-3 max-h-[680px] overflow-y-auto pr-1">
+                <!-- Empty State -->
+                <div id="receiver-empty-state" class="border border-dashed border-soc-border rounded-xl p-10 text-center space-y-2 bg-soc-bg/50">
+                  <div class="w-10 h-10 rounded-full bg-soc-card border border-soc-border flex items-center justify-center mx-auto text-slate-400">
+                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4"/></svg>
+                  </div>
+                  <p class="text-sm font-medium text-slate-300">No Wazuh alerts received yet</p>
+                  <p class="text-xs text-slate-500 max-w-md mx-auto">Switch to the <strong>Alert Sender</strong> tab (or use Split SOC View) and dispatch alerts to see them arrive here in real time.</p>
+                </div>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <script>
+    // =========================================================================
+    // 1. CURATED DATASET: 10 REALISTIC WAZUH SECURITY ALERTS
+    // =========================================================================
+    const DEFAULT_WAZUH_ALERTS = [
+      {
+        id: "1733664001.1001",
+        timestamp: new Date().toISOString(),
+        rule: {
+          level: 10,
+          description: "sshd: Brute force trying to get access to the system. Authentication failed.",
+          id: "5712",
+          mitre: { id: ["T1110"], tactic: ["Credential Access"], technique: ["Brute Force"] },
+          groups: ["syslog", "sshd", "authentication_failures", "pci_dss_11.4"]
+        },
+        agent: { id: "001", name: "prod-bastion-linux-01", ip: "10.24.10.15" },
+        manager: { name: "wazuh-master-01" },
+        data: { srcip: "185.220.101.42", srcport: "49812", dstuser: "root" },
+        full_log: "Dec 8 14:48:11 prod-bastion-linux-01 sshd[24819]: Failed password for invalid user admin from 185.220.101.42 port 49812 ssh2"
+      },
+      {
+        id: "1733664002.1002",
+        timestamp: new Date().toISOString(),
+        rule: {
+          level: 10,
+          description: "Multiple Windows Logon Failures (EventID 4625).",
+          id: "60122",
+          mitre: { id: ["T1078"], tactic: ["Initial Access", "Persistence"], technique: ["Valid Accounts"] },
+          groups: ["windows", "windows_security", "authentication_failures"]
+        },
+        agent: { id: "004", name: "win-dc-primary-01", ip: "10.24.20.5" },
+        manager: { name: "wazuh-master-01" },
+        data: { win: { system: { eventID: "4625", channel: "Security" }, eventdata: { targetUserName: "Administrator", ipAddress: "192.168.88.141" } } },
+        full_log: "2026 Dec 08 14:48:14 WinEvtLog: Security: AUDIT_FAILURE(4625): Microsoft-Windows-Security-Auditing: Administrator: CORP: win-dc-primary-01"
+      },
+      {
+        id: "1733664003.1003",
+        timestamp: new Date().toISOString(),
+        rule: {
+          level: 7,
+          description: "Integrity checksum changed on '/etc/passwd'.",
+          id: "550",
+          mitre: { id: ["T1098"], tactic: ["Persistence"], technique: ["Account Manipulation"] },
+          groups: ["ossec", "syscheck", "syscheck_entry_modified"]
+        },
+        agent: { id: "002", name: "db-postgres-replica-02", ip: "10.24.12.33" },
+        manager: { name: "wazuh-master-01" },
+        syscheck: {
+          path: "/etc/passwd",
+          sha256_before: "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+          sha256_after: "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
+        },
+        full_log: "File '/etc/passwd' checksum changed. Mode: realtime."
+      },
+      {
+        id: "1733664004.1004",
+        timestamp: new Date().toISOString(),
+        rule: {
+          level: 10,
+          description: "Web Attack: SQL Injection Attempt Detected in URI query.",
+          id: "31103",
+          mitre: { id: ["T1190"], tactic: ["Initial Access"], technique: ["Exploit Public-Facing Application"] },
+          groups: ["web", "accesslog", "attack", "sql_injection"]
+        },
+        agent: { id: "007", name: "web-nginx-gateway-01", ip: "10.24.5.10" },
+        manager: { name: "wazuh-master-01" },
+        data: { srcip: "45.134.26.199", url: "/api/v1/products?id=14%20UNION%20SELECT%20username,password%20FROM%20users--", id: "403" },
+        full_log: "45.134.26.199 - - [08/Dec/2026:14:48:21 +0000] \"GET /api/v1/products?id=14%20UNION%20SELECT%20username,password%20FROM%20users-- HTTP/1.1\" 403 548"
+      },
+      {
+        id: "1733664005.1005",
+        timestamp: new Date().toISOString(),
+        rule: {
+          level: 9,
+          description: "Privilege Escalation: Successful sudo to ROOT executed.",
+          id: "5402",
+          mitre: { id: ["T1548"], tactic: ["Privilege Escalation"], technique: ["Abuse Elevation Control Mechanism"] },
+          groups: ["syslog", "sudo", "privilege_escalation"]
+        },
+        agent: { id: "001", name: "prod-bastion-linux-01", ip: "10.24.10.15" },
+        manager: { name: "wazuh-master-01" },
+        data: { srcuser: "deploy_svc", dstuser: "root", command: "/bin/bash -i" },
+        full_log: "Dec 8 14:48:25 prod-bastion-linux-01 sudo: deploy_svc : TTY=pts/1 ; PWD=/tmp ; USER=root ; COMMAND=/bin/bash -i"
+      },
+      {
+        id: "1733664006.1006",
+        timestamp: new Date().toISOString(),
+        rule: {
+          level: 12,
+          description: "Malware/Rootkit Anomaly: Hidden process detected via kernel PID mismatch.",
+          id: "510",
+          mitre: { id: ["T1014"], tactic: ["Defense Evasion"], technique: ["Rootkit"] },
+          groups: ["ossec", "rootcheck", "malware"]
+        },
+        agent: { id: "009", name: "app-worker-node-04", ip: "10.24.15.88" },
+        manager: { name: "wazuh-master-01" },
+        data: { title: "Process '31337' hidden from /proc", file: "/dev/shm/.kworker_x64" },
+        full_log: "Host-based anomaly detection event (rootcheck): Process '31337' hidden from ps. Possible kernel-level rootkit."
+      },
+      {
+        id: "1733664007.1007",
+        timestamp: new Date().toISOString(),
+        rule: {
+          level: 11,
+          description: "Firewall Drop: Outbound connection blocked to Known Cobalt Strike C2 IP.",
+          id: "4101",
+          mitre: { id: ["T1071"], tactic: ["Command and Control"], technique: ["Application Layer Protocol"] },
+          groups: ["firewall", "drop", "threat_intel_c2"]
+        },
+        agent: { id: "005", name: "edge-fw-pfsense-01", ip: "10.24.1.1" },
+        manager: { name: "wazuh-master-01" },
+        data: { srcip: "10.24.30.112", dstip: "91.215.85.17", dstport: "4444", protocol: "TCP", action: "DROP" },
+        full_log: "Dec 8 14:48:33 edge-fw-pfsense-01 filterlog: block out igb0 TCP 10.24.30.112:51902 -> 91.215.85.17:4444"
+      },
+      {
+        id: "1733664008.1008",
+        timestamp: new Date().toISOString(),
+        rule: {
+          level: 8,
+          description: "New user account created on Linux host.",
+          id: "5902",
+          mitre: { id: ["T1136"], tactic: ["Persistence"], technique: ["Create Account"] },
+          groups: ["syslog", "adduser", "account_changed"]
+        },
+        agent: { id: "003", name: "ci-runner-ubuntu-01", ip: "10.24.18.22" },
+        manager: { name: "wazuh-master-01" },
+        data: { dstuser: "sys_backup_usr", uid: "1009", gid: "1009", home: "/home/sys_backup_usr" },
+        full_log: "Dec 8 14:48:39 ci-runner-ubuntu-01 useradd[19044]: new user: name=sys_backup_usr, UID=1009, GID=1009, home=/home/sys_backup_usr, shell=/bin/bash"
+      },
+      {
+        id: "1733664009.1009",
+        timestamp: new Date().toISOString(),
+        rule: {
+          level: 12,
+          description: "Suspicious PowerShell Encoded Command Execution (-EncodedCommand).",
+          id: "91816",
+          mitre: { id: ["T1059.001"], tactic: ["Execution"], technique: ["PowerShell"] },
+          groups: ["windows", "sysmon", "sysmon_event1", "powershell_attack"]
+        },
+        agent: { id: "006", name: "fin-workstation-19", ip: "10.24.30.112" },
+        manager: { name: "wazuh-master-01" },
+        data: {
+          win: {
+            eventdata: {
+              image: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+              commandLine: "powershell.exe -NoP -NonI -W Hidden -Enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA",
+              user: "CORP\\j.doe"
+            }
+          }
+        },
+        full_log: "Sysmon Event 1: Process Create: powershell.exe -NoP -NonI -W Hidden -Enc SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQAIABOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA"
+      },
+      {
+        id: "1733664010.1010",
+        timestamp: new Date().toISOString(),
+        rule: {
+          level: 9,
+          description: "Docker Container started in Privileged Mode (--privileged).",
+          id: "87901",
+          mitre: { id: ["T1611"], tactic: ["Privilege Escalation"], technique: ["Escape to Host"] },
+          groups: ["docker", "container_security", "policy_violation"]
+        },
+        agent: { id: "008", name: "k8s-worker-prod-03", ip: "10.24.40.19" },
+        manager: { name: "wazuh-master-01" },
+        data: { docker: { Actor: { Attributes: { image: "alpine:latest", name: "debug-escape-pod", privileged: "true" } }, Action: "start" } },
+        full_log: "Docker Event: container start debug-escape-pod (image=alpine:latest, privileged=true) on host k8s-worker-prod-03"
+      }
+    ];
+
+    // Deep clone mutable alert store
+    let alertsData = JSON.parse(JSON.stringify(DEFAULT_WAZUH_ALERTS));
+    let editingAlertIndex = null;
+    let totalSentCount = 0;
+    let receivedAlerts = [];
+    let streamInterval = null;
+    let streamIndex = 0;
+    let currentView = 'split';
+
+    // =========================================================================
+    // 2. INITIALIZATION & UI RENDERING
+    // =========================================================================
+    window.addEventListener('DOMContentLoaded', () => {
+      renderAlertsList();
+      switchView('split');
+      // Automatically start streaming the 10 Wazuh alerts on load
+      setTimeout(() => {
+        startSimulationStream(true);
+      }, 350);
+    });
+
+    function restartSimulation() {
+      stopStreaming();
+      clearDispatchLog();
+      receivedAlerts = [];
+      updateReceiverUI();
+      switchView('split');
+      startSimulationStream(false);
+    }
+
+    function startSimulationStream(isAutoStart = false) {
+      const mode = document.getElementById('target-mode').value;
+      const externalUrl = document.getElementById('webhook-url').value.trim();
+      if ((mode === 'external' || mode === 'both') && !externalUrl) {
+        showToast('Please enter a valid target Webhook URL before streaming.', 'error');
+        return;
+      }
+
+      streamIndex = 0;
+      const btn = document.getElementById('btn-stream');
+      const label = document.getElementById('btn-stream-label');
+      const pill = document.getElementById('stream-status-pill');
+      const pillText = document.getElementById('stream-status-text');
+      const controlCard = document.getElementById('dispatch-control-card');
+      const progressWrap = document.getElementById('stream-progress-wrapper');
+      const progressBar = document.getElementById('stream-progress-bar');
+      const progressPct = document.getElementById('stream-progress-pct');
+
+      btn.classList.remove('bg-indigo-600', 'hover:bg-indigo-500');
+      btn.classList.add('bg-rose-600', 'hover:bg-rose-500');
+      label.textContent = 'Stop Stream';
+      pill.classList.remove('hidden');
+      controlCard.classList.add('streaming-active');
+      progressWrap.classList.remove('hidden');
+
+      showToast(
+        isAutoStart
+          ? 'Auto-streaming 10 Wazuh alerts to Target Receiver...'
+          : 'Simulation started: Streaming 10 Wazuh alerts...',
+        'info'
+      );
+
+      const sendNext = async () => {
+        if (streamIndex >= alertsData.length) {
+          stopStreaming();
+          showToast('Completed 10-alert real-time stream!', 'success');
+          return;
+        }
+        const currentStep = streamIndex + 1;
+        const pct = Math.round((currentStep / alertsData.length) * 100);
+        pillText.textContent = `Streaming ${currentStep}/10...`;
+        progressBar.style.width = `${pct}%`;
+        progressPct.textContent = `${pct}% (${currentStep}/10)`;
+
+        await dispatchSingleAlert(streamIndex);
+        streamIndex++;
+      };
+
+      sendNext();
+      streamInterval = setInterval(sendNext, 1000);
+    }
+
+    function stopStreaming() {
+      if (streamInterval) {
+        clearInterval(streamInterval);
+        streamInterval = null;
+      }
+      const btn = document.getElementById('btn-stream');
+      const label = document.getElementById('btn-stream-label');
+      const pill = document.getElementById('stream-status-pill');
+
+      btn.classList.add('bg-indigo-600', 'hover:bg-indigo-500');
+      btn.classList.remove('bg-rose-600', 'hover:bg-rose-500');
+      label.textContent = 'Stream 10 Alerts (1/sec)';
+      pill.classList.add('hidden');
+    }
+
+    function appendDispatchLog({ ruleId, desc, status, ok, latency, target, tip }) {
+      const logBox = document.getElementById('dispatch-log-container');
+      if (logBox.querySelector('.italic')) {
+        logBox.innerHTML = '';
+      }
+
+      const now = new Date().toLocaleTimeString('en-US', { hour12: false });
+      const statusColor = ok ? 'text-emerald-400' : 'text-rose-400';
+      const entry = document.createElement('div');
+      entry.className = 'p-2 rounded bg-soc-panel/80 border border-soc-border/70 flex flex-col gap-1';
+      entry.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="text-slate-500">[${now}]</span>
+            <span class="font-semibold ${statusColor}">${escapeHtml(status)}</span>
+            <span class="text-slate-400">(${latency}ms)</span>
+            <span class="text-sky-400">Rule ${escapeHtml(ruleId)}</span>
+            <span class="text-slate-300 truncate max-w-xs sm:max-w-md">${escapeHtml(desc)}</span>
+          </div>
+          <span class="text-[10px] text-slate-500 truncate max-w-[180px]">→ ${escapeHtml(target)}</span>
+        </div>
+        ${tip ? `<div class="text-[11px] text-amber-300/90 pl-2 border-l-2 border-amber-500/60">↳ Tip: ${escapeHtml(tip)}</div>` : ''}
+      `;
+      logBox.prepend(entry);
+    }
+
+    function clearDispatchLog() {
+      const logBox = document.getElementById('dispatch-log-container');
+      logBox.innerHTML = '<div class="text-slate-500 italic">Log cleared. Ready for new webhook dispatches...</div>';
+      totalSentCount = 0;
+      document.getElementById('total-sent-count').textContent = '0';
+    }
+
+    // =========================================================================
+    // 5. SIMULATED TARGET RECEIVER DASHBOARD LOGIC
+    // =========================================================================
+    function ingestIntoSimulatedReceiver(payload, headers) {
+      const record = {
+        receivedAt: new Date().toISOString(),
+        headers,
+        payload
+      };
+      receivedAlerts.unshift(record);
+      updateReceiverUI();
+    }
+
+    function updateReceiverUI() {
+      const badge = document.getElementById('receiver-badge');
+      badge.textContent = receivedAlerts.length;
+
+      // Update Stats
+      document.getElementById('stat-total-received').textContent = receivedAlerts.length;
+      const criticalCount = receivedAlerts.filter(r => r.payload.rule.level >= 11).length;
+      document.getElementById('stat-critical-received').textContent = criticalCount;
+
+      if (receivedAlerts.length > 0) {
+        const agentCounts = {};
+        receivedAlerts.forEach(r => {
+          const name = r.payload.agent?.name || 'unknown';
+          agentCounts[name] = (agentCounts[name] || 0) + 1;
+        });
+        const topAgent = Object.entries(agentCounts).sort((a, b) => b[1] - a[1])[0];
+        document.getElementById('stat-top-agent').textContent = topAgent[0];
+        document.getElementById('stat-top-agent-count').textContent = `${topAgent[1]} alert${topAgent[1] > 1 ? 's' : ''} recorded`;
+      } else {
+        document.getElementById('stat-top-agent').textContent = '—';
+        document.getElementById('stat-top-agent-count').textContent = 'Awaiting telemetry';
+      }
+
+      const container = document.getElementById('received-alerts-container');
+      if (receivedAlerts.length === 0) {
+        container.innerHTML = `
+          <div id="receiver-empty-state" class="border border-dashed border-soc-border rounded-xl p-10 text-center space-y-2 bg-soc-bg/50">
+            <div class="w-10 h-10 rounded-full bg-soc-card border border-soc-border flex items-center justify-center mx-auto text-slate-400">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4"/></svg>
+            </div>
+            <p class="text-sm font-medium text-slate-300">No Wazuh alerts received yet</p>
+            <p class="text-xs text-slate-500 max-w-md mx-auto">Switch to the <strong>Alert Sender</strong> tab (or use Split SOC View) and dispatch alerts to see them arrive here in real time.</p>
+          </div>
+        `;
+        return;
+      }
+
+      container.innerHTML = receivedAlerts.map((item, idx) => {
+        const alert = item.payload;
+        const sev = getSeverityMeta(alert.rule.level);
+        const mitreId = alert.rule.mitre?.id?.[0] || 'N/A';
+        const mitreTactic = alert.rule.mitre?.tactic?.[0] || 'General';
+        const timeStr = new Date(item.receivedAt).toLocaleTimeString('en-US', { hour12: false });
+
+        return `
+          <div class="bg-soc-card/80 border border-soc-border hover:border-slate-600 rounded-xl overflow-hidden transition">
+            <div onclick="toggleReceiverCardJson(${idx})" class="p-4 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div class="space-y-1.5 min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono font-semibold border ${sev.badgeClass}">
+                    <span class="w-1.5 h-1.5 rounded-full ${sev.dotClass}"></span>
+                    ${sev.label} (LVL ${alert.rule.level})
+                  </span>
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-soc-bg text-slate-300 border border-soc-border">
+                    Rule ${escapeHtml(alert.rule.id)}
+                  </span>
+                  <span class="px-2 py-0.5 rounded text-[11px] font-mono bg-purple-950/60 text-purple-300 border border-purple-700/40">
+                    ${escapeHtml(mitreId)} • ${escapeHtml(mitreTactic)}
+                  </span>
+                </div>
+                <div class="text-xs sm:text-sm font-semibold text-white">
+                  ${escapeHtml(alert.rule.description)}
+                </div>
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-slate-400">
+                  <span>Agent: <span class="text-emerald-300">${escapeHtml(alert.agent.name)}</span> (${escapeHtml(alert.agent.ip)})</span>
+                  <span>•</span>
+                  <span>Ingested: ${timeStr}</span>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 self-end sm:self-center shrink-0">
+                <span class="text-[11px] font-mono text-sky-400 hover:underline">Toggle JSON</span>
+                <svg id="chevron-${idx}" class="w-4 h-4 text-slate-400 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+              </div>
+            </div>
+
+            <div id="rx-json-${idx}" class="hidden border-t border-soc-border bg-[#070a11] p-4 space-y-2">
+              <div class="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                <span>Raw Webhook JSON Payload</span>
+                <button onclick="copyJsonToClipboard(${idx})" class="text-sky-400 hover:text-sky-300">Copy JSON</button>
+              </div>
+              <pre class="text-xs font-mono text-emerald-300 overflow-x-auto leading-relaxed">${escapeHtml(JSON.stringify(alert, null, 2))}</pre>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function toggleReceiverCardJson(idx) {
+      const panel = document.getElementById(`rx-json-${idx}`);
+      const chevron = document.getElementById(`chevron-${idx}`);
+      if (panel) panel.classList.toggle('hidden');
+      if (chevron) chevron.classList.toggle('rotate-180');
+    }
+
+    function clearReceiverAlerts() {
+      receivedAlerts = [];
+      updateReceiverUI();
+      showToast('Target Receiver inbox purged.', 'info');
+    }
+
+    function exportReceivedJson() {
+      if (receivedAlerts.length === 0) {
+        showToast('No received alerts to export yet.', 'error');
+        return;
+      }
+      const dataStr = JSON.stringify(receivedAlerts.map(r => r.payload), null, 2);
+      const blob = new Blob([dataStr], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `wazuh-ingested-alerts-${Date.now()}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast(`Exported ${receivedAlerts.length} alerts as JSON.`, 'success');
+    }
+
+    function copyJsonToClipboard(idx) {
+      const text = JSON.stringify(receivedAlerts[idx].payload, null, 2);
+      const tempArea = document.createElement('textarea');
+      tempArea.value = text;
+      document.body.appendChild(tempArea);
+      tempArea.select();
+      try {
+        document.execCommand('copy');
+        showToast('Alert JSON copied to clipboard.', 'success');
+      } catch (e) {
+        showToast('Unable to copy JSON.', 'error');
+      }
+      document.body.removeChild(tempArea);
+    }
+
+    // =========================================================================
+    // 6. JSON INSPECTOR & EDITOR MODAL
+    // =========================================================================
+    function openJsonModal(idx) {
+      editingAlertIndex = idx;
+      const alertObj = alertsData[idx];
+      document.getElementById('modal-title').textContent = `Inspect & Edit Alert #${idx + 1} (Rule ${alertObj.rule.id})`;
+      document.getElementById('json-editor-textarea').value = JSON.stringify(alertObj, null, 2);
+      document.getElementById('json-error-msg').classList.add('hidden');
+      document.getElementById('json-modal').classList.remove('hidden');
+    }
+
+    function closeJsonModal() {
+      document.getElementById('json-modal').classList.add('hidden');
+      editingAlertIndex = null;
+    }
+
+    function resetCurrentAlertPayload() {
+      if (editingAlertIndex === null) return;
+      const fresh = JSON.parse(JSON.stringify(DEFAULT_WAZUH_ALERTS[editingAlertIndex]));
+      fresh.timestamp = new Date().toISOString();
+      document.getElementById('json-editor-textarea').value = JSON.stringify(fresh, null, 2);
+      document.getElementById('json-error-msg').classList.add('hidden');
+    }
+
+    function saveJsonModal() {
+      if (editingAlertIndex === null) return false;
+      const raw = document.getElementById('json-editor-textarea').value;
+      const errBox = document.getElementById('json-error-msg');
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed.rule || !parsed.agent) {
+          throw new Error('Wazuh alert JSON must contain "rule" and "agent" objects.');
+        }
+        alertsData[editingAlertIndex] = parsed;
+        renderAlertsList();
+        errBox.classList.add('hidden');
+      } else if (view === 'split') {
+        senderSec.classList.remove('hidden');
+        receiverSec.classList.remove('hidden');
+        grid.className = 'grid grid-cols-1 lg:grid-cols-2 gap-6 items-start';
+        tabSplit.classList.add(...activeTabClasses);
+        tabSplit.classList.remove(...inactiveTabClasses);
+      }
+    }
+    function toggleStreamAlerts() {
+      if (streamInterval) {
+        stopStreaming();
+        showToast('Alert stream stopped.', 'info');
+        return;
+      }
+      startSimulationStream(false);
+    }
+
+    function stopStreaming() {
+      if (streamInterval) {
+        clearInterval(streamInterval);
+        streamInterval = null;
+      }
+      const btn = document.getElementById('btn-stream');
+      const label = document.getElementById('btn-stream-label');
+      const pill = document.getElementById('stream-status-pill');
+      const controlCard = document.getElementById('dispatch-control-card');
+      const progressWrap = document.getElementById('stream-progress-wrapper');
+
+      btn.classList.add('bg-indigo-600', 'hover:bg-indigo-500');
+      btn.classList.remove('bg-rose-600', 'hover:bg-rose-500');
+      label.textContent = 'Stream 10 Alerts (1/sec)';
+      pill.classList.add('hidden');
+      if (controlCard) controlCard.classList.remove('streaming-active');
+      if (progressWrap) progressWrap.classList.add('hidden');
+    }
+    function ingestIntoSimulatedReceiver(payload, headers) {
+      const record = {
+        receivedAt: new Date().toISOString(),
+        headers,
+        payload
+      };
+      receivedAlerts.unshift(record);
+      updateReceiverUI();
+
+      // Subtle visual flash on the Target Receiver browser frame on arrival
+      const rxCard = document.getElementById('receiver-browser-card');
+      if (rxCard) {
+        rxCard.classList.add('ring-2', 'ring-emerald-400/60');
+        setTimeout(() => rxCard.classList.remove('ring-2', 'ring-emerald-400/60'), 350);
+      }
+    }
+
+    // =========================================================================
+    // 7. UTILITIES & TOAST NOTIFICATIONS
+    // =========================================================================
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+    }
+
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+      const styles = {
+        success: 'bg-emerald-950/95 border-emerald-500/50 text-emerald-200',
+        error: 'bg-rose-950/95 border-rose-500/50 text-rose-200',
+        info: 'bg-soc-card/95 border-sky-500/50 text-sky-200'
+      };
+      toast.className = `pointer-events-auto px-4 py-3 rounded-xl border shadow-xl text-xs font-medium flex items-center justify-between gap-3 transition-all duration-300 ${styles[type] || styles.info}`;
+      toast.innerHTML = `
+        <span>${escapeHtml(message)}</span>
+        <button onclick="this.parentElement.remove()" class="opacity-70 hover:opacity-100">✕</button>
+      `;
+      container.appendChild(toast);
+      setTimeout(() => {
+        if (toast.parentElement) toast.remove();
+      }, 3600);
+    }
+  </script>
+</body>
+</html>
