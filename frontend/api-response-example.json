@@ -1,0 +1,80 @@
+{
+  "status": "accepted",
+  "report_id": "alert_1708924800000",
+  "alert_id": "alert_1708924800000",
+  "timestamp": "2026-10-26T10:00:00.000Z",
+  "risk_assessment": {
+    "risk_level": "Critical",
+    "risk_score": 77,
+    "confidence": "High",
+    "risk_breakdown": {
+      "alert_severity": 20,
+      "threat_intelligence": 20,
+      "behavioral_correlation": 15,
+      "asset_criticality": 12,
+      "attack_impact": 10,
+      "risk_floor_applied": 75
+    }
+  },
+  "summary": "Alert indicates confirmed ransomware execution on a production database server. Multiple IOCs match known LockBit ransomware infrastructure. Historical correlation shows previous reconnaissance activity from the same threat actor group.",
+  "findings": [
+    {
+      "type": "Malware",
+      "description": "LockBit 3.0 ransomware confirmed via hash match and VT detections (42/72)",
+      "confidence": "High"
+    },
+    {
+      "type": "Data Exfiltration",
+      "description": "Large outbound data transfer to known C2 infrastructure detected",
+      "confidence": "High"
+    },
+    {
+      "type": "Privilege Escalation",
+      "description": "Exploitation of CVE-2023-23397 for local privilege escalation",
+      "confidence": "Medium"
+    }
+  ],
+  "mitre_mapping": [
+    {
+      "technique_id": "T1486",
+      "technique_name": "Data Encrypted for Impact",
+      "tactic": "Impact"
+    },
+    {
+      "technique_id": "T1041",
+      "technique_name": "Exfiltration Over C2 Channel",
+      "tactic": "Exfiltration"
+    },
+    {
+      "technique_id": "T1068",
+      "technique_name": "Exploitation for Privilege Escalation",
+      "tactic": "Privilege Escalation"
+    },
+    {
+      "technique_id": "T1505",
+      "technique_name": "Server Software Component",
+      "tactic": "Persistence"
+    }
+  ],
+  "recommended_actions": [
+    "Immediately isolate affected database server from network",
+    "Block all known LockBit IOCs at perimeter firewall and proxy",
+    "Initiate ransomware incident response playbook",
+    "Verify backup integrity and prepare restoration procedure",
+    "Rotate all credentials potentially accessed by compromised service account",
+    "Conduct threat hunt for additional compromised hosts using shared IOCs"
+  ],
+  "uncertainty_notes": [
+    "Initial access vector not yet confirmed - phishing vs vulnerability exploitation",
+    "Full scope of data exfiltration unknown pending forensic analysis",
+    "Lateral movement extent unclear - may have reached domain controller"
+  ],
+  "alert_context": {
+    "srcip": "203.0.113.45",
+    "agent_name": "db-prod-01",
+    "agent_ip": "10.0.1.50",
+    "user": "svc_database",
+    "rule_description": "Ransomware file encryption detected",
+    "rule_level": 15
+  }
+}

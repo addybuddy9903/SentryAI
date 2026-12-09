@@ -10,13 +10,18 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
+from urllib.request import Request as URLRequest, urlopen
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Body, Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from starlette.concurrency import run_in_threadpool
+from dotenv import load_dotenv
 
-
+load_dotenv()
 # ==================================================
 # CONFIGURATION
 # ==================================================
@@ -34,6 +39,12 @@ GENERATION_INTERVAL = max(
 )
 
 MAX_ALERTS = 1000
+MAX_INVESTIGATIONS = 1000
+
+# Set this environment variable to your n8n production webhook URL.
+# Example: http://localhost:5678/webhook/wazuh/alert
+N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL", "").strip()
+AUTO_FORWARD_ALERTS = os.getenv("AUTO_FORWARD_ALERTS", "true").lower() == "true"
 
 
 # ==================================================
@@ -165,6 +176,8 @@ AGENTS = list(AGENT_MAP.values())
 # ==================================================
 
 ALERTS: list[dict[str, Any]] = []
+INVESTIGATIONS: list[dict[str, Any]] = []
+ALERT_PROCESSING: dict[str, dict[str, Any]] = {}
 TOKENS: set[str] = set()
 
 _next_alert_number = 1
@@ -268,14 +281,104 @@ async def verify_token(
 # BACKGROUND ALERT GENERATOR
 # ==================================================
 
+def trim_history() -> None:
+    if len(ALERTS) > MAX_ALERTS:
+        del ALERTS[:-MAX_ALERTS]
+    if len(INVESTIGATIONS) > MAX_INVESTIGATIONS:
+        del INVESTIGATIONS[:-MAX_INVESTIGATIONS]
+
+
 async def alert_generation_loop() -> None:
     while True:
         await asyncio.sleep(GENERATION_INTERVAL)
 
-        ALERTS.append(create_alert())
+        alert = create_alert()
+        ALERTS.append(alert)
+        trim_history()
+        print(f"[+] Generated simulated alert: {alert['id']}")
 
-        if len(ALERTS) > MAX_ALERTS:
-            del ALERTS[:-MAX_ALERTS]
+        if AUTO_FORWARD_ALERTS and N8N_WEBHOOK_URL:
+            asyncio.create_task(forward_generated_alert(alert))
+        elif AUTO_FORWARD_ALERTS and not N8N_WEBHOOK_URL:
+            print("[!] Auto-forward is enabled, but N8N_WEBHOOK_URL is not configured.")
+
+
+def post_json_webhook(webhook_url: str, alert: dict[str, Any]) -> tuple[int, str]:
+    """POST one simulated Wazuh alert to n8n and return its HTTP response."""
+    request = URLRequest(
+        webhook_url,
+        data=json.dumps(alert).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=120) as response:
+            return response.status, response.read().decode("utf-8", errors="replace")
+    except HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8", errors="replace")
+    except URLError as exc:
+        raise RuntimeError(f"Could not reach n8n webhook: {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise RuntimeError("Timed out waiting for n8n workflow response") from exc
+
+
+def parse_n8n_response(response_body: str) -> Any:
+    if not response_body.strip():
+        return None
+    try:
+        return json.loads(response_body)
+    except json.JSONDecodeError:
+        return {"summary": response_body}
+
+
+def save_investigation(alert: dict[str, Any], response: Any) -> dict[str, Any]:
+    record = {
+        "alert_id": alert["id"],
+        "status": "completed",
+        "alert": alert,
+        "n8n_response": response,
+        "updated_at": timestamp_string(utc_now()),
+    }
+    ALERT_PROCESSING[alert["id"]] = {
+        "alert_id": alert["id"],
+        "status": "completed",
+        "updated_at": record["updated_at"],
+    }
+    INVESTIGATIONS.insert(0, record)
+    trim_history()
+    return record
+
+
+async def forward_generated_alert(alert: dict[str, Any]) -> None:
+    """Forward an automatically generated alert without blocking generation."""
+    alert_id = alert["id"]
+    ALERT_PROCESSING[alert_id] = {
+        "alert_id": alert_id,
+        "status": "processing",
+        "updated_at": timestamp_string(utc_now()),
+    }
+    try:
+        status_code, response_body = await run_in_threadpool(
+            post_json_webhook, N8N_WEBHOOK_URL, alert
+        )
+        n8n_response = parse_n8n_response(response_body)
+        if status_code < 200 or status_code >= 300:
+            detail = n8n_response
+            if isinstance(detail, dict):
+                detail = detail.get("message") or detail.get("error") or detail.get("detail") or detail
+            raise RuntimeError(f"n8n returned HTTP {status_code}: {detail}")
+        if n8n_response is None:
+            raise RuntimeError("n8n returned an empty response. Check the Respond to Webhook node.")
+        save_investigation(alert, n8n_response)
+        print(f"[+] n8n investigation completed for {alert_id}")
+    except Exception as exc:
+        ALERT_PROCESSING[alert_id] = {
+            "alert_id": alert_id,
+            "status": "failed",
+            "error": str(exc),
+            "updated_at": timestamp_string(utc_now()),
+        }
+        print(f"[!] n8n forwarding failed for {alert_id}: {exc}")
 
 
 @asynccontextmanager
@@ -340,7 +443,49 @@ def health():
         "templates_loaded": len(ALERT_TEMPLATES),
         "auto_generation": AUTO_GENERATE,
         "generation_interval": GENERATION_INTERVAL,
+        "n8n_configured": bool(N8N_WEBHOOK_URL),
+        "auto_forward": AUTO_FORWARD_ALERTS,
+        "investigations_in_memory": len(INVESTIGATIONS),
     }
+
+
+@app.post("/n8n/forward")
+async def forward_alert_to_n8n(
+    payload: dict[str, Any] = Body(...),
+    _token: str = Depends(verify_token),
+):
+    """Manually forward an alert to n8n (kept for dashboard compatibility)."""
+    webhook_url = payload.get("webhook_url") or N8N_WEBHOOK_URL
+    alert = payload.get("alert")
+
+    if not isinstance(webhook_url, str) or not webhook_url.strip():
+        raise HTTPException(status_code=400, detail="webhook_url is required or configure N8N_WEBHOOK_URL")
+    if not isinstance(alert, dict):
+        raise HTTPException(status_code=400, detail="alert must be a JSON object")
+
+    webhook_url = webhook_url.strip()
+    parsed_url = urlparse(webhook_url)
+    if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+        raise HTTPException(status_code=400, detail="webhook_url must be a valid HTTP or HTTPS URL")
+
+    try:
+        status_code, response_body = await run_in_threadpool(
+            post_json_webhook, webhook_url, alert
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    n8n_response = parse_n8n_response(response_body)
+    if status_code < 200 or status_code >= 300:
+        detail = n8n_response
+        if isinstance(detail, dict):
+            detail = detail.get("message") or detail.get("error") or detail.get("detail") or detail
+        raise HTTPException(status_code=502, detail=f"n8n webhook returned HTTP {status_code}: {detail}")
+    if n8n_response is None:
+        raise HTTPException(status_code=502, detail="n8n returned an empty response. Check the Respond to Webhook node.")
+
+    save_investigation(alert, n8n_response)
+    return {"n8n_response": n8n_response}
 
 
 # ==================================================
@@ -478,6 +623,72 @@ def get_alert(
 
 
 # ==================================================
+# INVESTIGATION / DASHBOARD ENDPOINTS
+# ==================================================
+
+@app.get("/integration/status")
+def integration_status(_token: str = Depends(verify_token)):
+    return {
+        "python_server": "running",
+        "n8n_configured": bool(N8N_WEBHOOK_URL),
+        "auto_forward": AUTO_FORWARD_ALERTS,
+        "generated_alerts": len(ALERTS),
+        "completed_investigations": len(INVESTIGATIONS),
+        "processing": sum(1 for item in ALERT_PROCESSING.values() if item["status"] == "processing"),
+        "failed": sum(1 for item in ALERT_PROCESSING.values() if item["status"] == "failed"),
+    }
+
+
+@app.get("/investigations")
+def get_investigations(
+    limit: int = Query(50, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    _token: str = Depends(verify_token),
+):
+    page = INVESTIGATIONS[offset:offset + limit]
+    return {
+        "data": {
+            "affected_items": page,
+            "total_affected_items": len(INVESTIGATIONS),
+            "returned": len(page),
+            "limit": limit,
+            "offset": offset,
+        }
+    }
+
+
+@app.get("/investigations/{alert_id}")
+def get_investigation(
+    alert_id: str,
+    _token: str = Depends(verify_token),
+):
+    record = next((item for item in INVESTIGATIONS if item["alert_id"] == alert_id), None)
+    if record is not None:
+        return {"data": record}
+    processing = ALERT_PROCESSING.get(alert_id)
+    if processing is not None:
+        return {"data": processing}
+    raise HTTPException(status_code=404, detail="Investigation not found")
+
+
+@app.get("/api/dashboard")
+def dashboard_data(
+    limit: int = Query(100, ge=1, le=500),
+    _token: str = Depends(verify_token),
+):
+    """Combined feed for a dashboard that polls the Python server."""
+    return {
+        "alerts": sorted(ALERTS, key=lambda item: item["timestamp"], reverse=True)[:limit],
+        "investigations": INVESTIGATIONS[:limit],
+        "processing": list(ALERT_PROCESSING.values())[-limit:],
+        "integration": {
+            "n8n_configured": bool(N8N_WEBHOOK_URL),
+            "auto_forward": AUTO_FORWARD_ALERTS,
+        },
+    }
+
+
+# ==================================================
 # MANAGER ENDPOINTS
 # ==================================================
 
@@ -516,7 +727,7 @@ def manager_status(_token: str = Depends(verify_token)):
 # ==================================================
 
 @app.post("/simulation/emit")
-def emit_alert(
+async def emit_alert(
     template_index: int = Query(0, ge=0),
     _token: str = Depends(verify_token),
 ):
@@ -528,6 +739,10 @@ def emit_alert(
 
     alert = create_alert(template_index)
     ALERTS.append(alert)
+    trim_history()
+
+    if AUTO_FORWARD_ALERTS and N8N_WEBHOOK_URL:
+        asyncio.create_task(forward_generated_alert(alert))
 
     return {
         "data": {
@@ -540,8 +755,10 @@ def emit_alert(
 @app.delete("/simulation/alerts")
 def clear_alerts(_token: str = Depends(verify_token)):
     ALERTS.clear()
+    INVESTIGATIONS.clear()
+    ALERT_PROCESSING.clear()
 
-    return {"message": "In-memory alert feed cleared"}
+    return {"message": "In-memory alert and investigation history cleared"}
 
 
 # ==================================================

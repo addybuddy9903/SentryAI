@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SentraAI Risk Assessment Dashboard</title>
+  <style>
+    :root {
+      --bg-primary: #0d1117;
+      --bg-secondary: #161b22;
+      --bg-tertiary: #21262d;
+      --border-color: #30363d;
+      --text-primary: #e6edf3;
+      --text-secondary: #8b949e;
+      --text-muted: #6e7681;
+      --accent-blue: #58a6ff;
+      --accent-green: #3fb950;
+      --accent-yellow: #d29922;
+      --accent-red: #f85149;
+      --accent-purple: #a371f7;
+      --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+      --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: var(--font-sans); background: var(--bg-primary); color: var(--text-primary); line-height: 1.6; min-height: 100vh; padding: 24px; }
+    .container { max-width: 1200px; margin: 0 auto; }
+    header { margin-bottom: 32px; padding-bottom: 16px; border-bottom: 1px solid var(--border-color); }
+    h1 { font-size: 1.75rem; font-weight: 600; display: flex; align-items: center; gap: 12px; }
+    .badge { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 6px; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; }
+    .badge-critical { background: rgba(248, 81, 73, 0.15); color: var(--accent-red); border: 1px solid var(--accent-red); }
+    .badge-high { background: rgba(248, 81, 73, 0.1); color: var(--accent-red); border: 1px solid var(--accent-red); }
+    .badge-medium { background: rgba(210, 153, 34, 0.15); color: var(--accent-yellow); border: 1px solid var(--accent-yellow); }
+    .badge-low { background: rgba(63, 185, 80, 0.15); color: var(--accent-green); border: 1px solid var(--accent-green); }
+
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 24px; margin-bottom: 32px; }
+    .card { background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 12px; padding: 24px; }
+    .card h2 { font-size: 1rem; font-weight: 600; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.5px; }
+    .card h2::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--accent-blue); }
+
+    .risk-score { text-align: center; }
+    .score-circle { width: 140px; height: 140px; margin: 0 auto 16px; border-radius: 50%; background: conic-gradient(var(--score-color) calc(var(--score) * 3.6deg), var(--bg-tertiary) 0deg); display: flex; align-items: center; justify-content: center; position: relative; }
+    .score-circle::before { content: ''; position: absolute; width: 110px; height: 110px; border-radius: 50%; background: var(--bg-secondary); }
+    .score-value { position: relative; font-size: 2.5rem; font-weight: 700; font-family: var(--font-mono); color: var(--score-color); }
+    .score-label { font-size: 0.875rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.5px; }
+
+    .breakdown-bar { margin-bottom: 16px; }
+    .breakdown-header { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 0.875rem; }
+    .breakdown-name { color: var(--text-primary); font-weight: 500; }
+    .breakdown-value { color: var(--text-secondary); font-family: var(--font-mono); }
+    .breakdown-track { height: 8px; background: var(--bg-tertiary); border-radius: 4px; overflow: hidden; }
+    .breakdown-fill { height: 100%; border-radius: 4px; transition: width 0.5s ease; }
+    .breakdown-fill.severity { background: linear-gradient(90deg, var(--accent-blue), #79c0ff); }
+    .breakdown-fill.threat { background: linear-gradient(90deg, var(--accent-purple), #b491f7); }
+    .breakdown-fill.correlation { background: linear-gradient(90deg, var(--accent-yellow), #e3b341); }
+    .breakdown-fill.asset { background: linear-gradient(90deg, var(--accent-green), #5ac85a); }
+    .breakdown-fill.impact { background: linear-gradient(90deg, var(--accent-red), #ff7b72); }
+
+    .info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
+    .info-item { background: var(--bg-tertiary); padding: 12px; border-radius: 8px; border: 1px solid var(--border-color); }
+    .info-label { font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
+    .info-value { font-family: var(--font-mono); font-size: 0.875rem; color: var(--text-primary); }
+
+    .findings-list { display: flex; flex-direction: column; gap: 12px; }
+    .finding { background: var(--bg-tertiary); border: 1px solid var(--border-color); border-radius: 8px; padding: 16px; }
+    .finding-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .finding-type { font-weight: 600; text-transform: capitalize; }
+    .finding-confidence { font-size: 0.75rem; padding: 2px 8px; border-radius: 4px; font-weight: 600; }
+    .confidence-high { background: rgba(63, 185, 80, 0.2); color: var(--accent-green); }
+    .confidence-medium { background: rgba(210, 153, 34, 0.2); color: var(--accent-yellow); }
+    .confidence-low { background: rgba(248, 81, 73, 0.2); color: var(--accent-red); }
+    .finding-desc { color: var(--text-secondary); font-size: 0.9375rem; }
+
+    .mitre-list { display: flex; flex-direction: column; gap: 8px; }
+    .mitre-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: var(--bg-tertiary); border: 1px solid var(--border-color); border-radius: 6px; }
+    .mitre-id { font-family: var(--font-mono); font-size: 0.8125rem; font-weight: 600; color: var(--accent-blue); background: rgba(88, 166, 255, 0.1); padding: 4px 8px; border-radius: 4px; min-width: 80px; text-align: center; }
+    .mitre-name { flex: 1; font-size: 0.875rem; color: var(--text-primary); }
+    .mitre-tactic { font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; }
+
+    .recommendations { display: flex; flex-direction: column; gap: 8px; }
+    .recommendation { display: flex; align-items: flex-start; gap: 10px; padding: 12px; background: var(--bg-tertiary); border: 1px solid var(--border-color); border-radius: 6px; }
+    .recommendation-number { width: 24px; height: 24px; border-radius: 50%; background: var(--accent-blue); color: var(--bg-primary); display: flex; align-items: center; justify-content: center; font-size: 0.75rem; font-weight: 700; flex-shrink: 0; margin-top: 2px; }
+    .recommendation-text { font-size: 0.875rem; color: var(--text-primary); line-height: 1.5; }
+
+    .uncertainties { display: flex; flex-direction: column; gap: 8px; }
+    .uncertainty { display: flex; align-items: flex-start; gap: 10px; padding: 12px; background: rgba(210, 153, 34, 0.1); border: 1px solid rgba(210, 153, 34, 0.3); border-radius: 6px; }
+    .uncertainty-icon { color: var(--accent-yellow); flex-shrink: 0; margin-top: 2px; }
+    .uncertainty-text { font-size: 0.875rem; color: var(--text-secondary); line-height: 1.5; }
+
+    .alert-context { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .context-item { background: var(--bg-tertiary); padding: 14px; border-radius: 8px; border: 1px solid var(--border-color); }
+    .context-label { font-size: 0.7rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 6px; }
+    .context-value { font-family: var(--font-mono); font-size: 0.8125rem; color: var(--text-primary); word-break: break-all; }
+
+    .summary-text { color: var(--text-secondary); line-height: 1.7; white-space: pre-wrap; }
+
+    .floor-notice { background: rgba(248, 81, 73, 0.1); border: 1px solid var(--accent-red); border-radius: 8px; padding: 12px 16px; margin-bottom: 16px; display: flex; align-items: center; gap: 10px; }
+    .floor-notice svg { color: var(--accent-red); flex-shrink: 0; }
+    .floor-text { font-size: 0.875rem; color: var(--text-primary); }
+    .floor-text strong { color: var(--accent-red); }
+
+    .confidence-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 6px; font-size: 0.75rem; font-weight: 600; text-transform: uppercase; }
+    .confidence-high { background: rgba(63, 185, 80, 0.15); color: var(--accent-green); border: 1px solid var(--accent-green); }
+    .confidence-medium { background: rgba(210, 153, 34, 0.15); color: var(--accent-yellow); border: 1px solid var(--accent-yellow); }
+    .confidence-low { background: rgba(248, 81, 73, 0.15); color: var(--accent-red); border: 1px solid var(--accent-red); }
+
+    @media (max-width: 768px) {
+      body { padding: 16px; }
+      .grid { grid-template-columns: 1fr; }
+      .score-circle { width: 100px; height: 100px; }
+      .score-circle::before { width: 76px; height: 76px; }
+      .score-value { font-size: 1.75rem; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--accent-blue);">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="M9 12l2 2 4-4"/>
+        </svg>
+        SentraAI Risk Assessment
+        <span id="riskBadge" class="badge badge-low">Low</span>
+      </h1>
+    </header>
+
+    <div id="floorNotice" class="floor-notice" style="display: none;">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+      <span class="floor-text" id="floorText"></span>
+    </div>
+
+    <div class="grid">
+      <section class="card risk-score" style="grid-column: span 2;">
+        <h2>Risk Score</h2>
+        <div class="score-circle" id="scoreCircle" style="--score: 0; --score-color: var(--accent-green);">
+          <span class="score-value" id="scoreValue">0</span>
+        </div>
+        <div class="score-label" id="scoreLabel">Low</div>
+        <div class="confidence-badge confidence-medium" id="confidenceBadge">Confidence: Medium</div>
+      </section>
+
+      <section class="card">
+        <h2>Risk Breakdown</h2>
+        <div class="breakdown-bar">
+          <div class="breakdown-header">
+            <span class="breakdown-name">Alert Severity</span>
+            <span class="breakdown-value" id="breakdownSeverity">0 / 25</span>
+          </div>
+          <div class="breakdown-track"><div class="breakdown-fill severity" id="fillSeverity" style="width: 0%"></div></div>
+        </div>
+        <div class="breakdown-bar">
+          <div class="breakdown-header">
+            <span class="breakdown-name">Threat Intelligence</span>
+            <span class="breakdown-value" id="breakdownThreat">0 / 25</span>
+          </div>
+          <div class="breakdown-track"><div class="breakdown-fill threat" id="fillThreat" style="width: 0%"></div></div>
+        </div>
+        <div class="breakdown-bar">
+          <div class="breakdown-header">
+            <span class="breakdown-name">Behavioral Correlation</span>
+            <span class="breakdown-value" id="breakdownCorrelation">0 / 20</span>
+          </div>
+          <div class="breakdown-track"><div class="breakdown-fill correlation" id="fillCorrelation" style="width: 0%"></div></div>
+        </div>
+        <div class="breakdown-bar">
+          <div class="breakdown-header">
+            <span class="breakdown-name">Asset Criticality</span>
+            <span class="breakdown-value" id="breakdownAsset">0 / 15</span>
+          </div>
+          <div class="breakdown-track"><div class="breakdown-fill asset" id="fillAsset" style="width: 0%"></div></div>
+        </div>
+        <div class="breakdown-bar">
+          <div class="breakdown-header">
+            <span class="breakdown-name">Attack Impact</span>
+            <span class="breakdown-value" id="breakdownImpact">0 / 15</span>
+          </div>
+          <div class="breakdown-track"><div class="breakdown-fill impact" id="fillImpact" style="width: 0%"></div></div>
+        </div>
+        <div class="breakdown-bar" style="border-top: 1px solid var(--border-color); padding-top: 12px; margin-top: 8px;">
+          <div class="breakdown-header">
+            <span class="breakdown-name"><strong>Total</strong></span>
+            <span class="breakdown-value"><strong id="breakdownTotal">0 / 100</strong></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Alert Context</h2>
+        <div class="alert-context" id="alertContext"></div>
+      </section>
+    </div>
+
+    <div class="grid">
+      <section class="card" style="grid-column: 1 / -1;">
+        <h2>Executive Summary</h2>
+        <div class="summary-text" id="summaryText">No data available</div>
+      </section>
+    </div>
+
+    <div class="grid">
+      <section class="card" style="grid-column: 1 / -1;">
+        <h2>Key Findings</h2>
+        <div class="findings-list" id="findingsList"></div>
+      </section>
+    </div>
+
+    <div class="grid">
+      <section class="card">
+        <h2>MITRE ATT&CK Mapping</h2>
+        <div class="mitre-list" id="mitreList"></div>
+      </section>
+      <section class="card">
+        <h2>Recommended Actions</h2>
+        <div class="recommendations" id="recommendationsList"></div>
+      </section>
+    </div>
+
+    <div class="grid">
+      <section class="card" style="grid-column: 1 / -1;">
+        <h2>Uncertainties &amp; Gaps</h2>
+        <div class="uncertainties" id="uncertaintiesList"></div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    // Sample data for demonstration - replace with actual API response
+    const sampleData = {
+      "status": "accepted",
+      "report_id": "alert_1708924800000",
+      "alert_id": "alert_1708924800000",
+      "timestamp": "2026-10-26T10:00:00.000Z",
+      "risk_assessment": {
+        "risk_level": "Critical",
+        "risk_score": 77,
+        "confidence": "High",
+        "risk_breakdown": {
+          "alert_severity": 20,
+          "threat_intelligence": 20,
+          "behavioral_correlation": 15,
+          "asset_criticality": 12,
+          "attack_impact": 10,
+          "risk_floor_applied": 75
+        }
+      },
+      "summary": "Alert indicates confirmed ransomware execution on a production database server. Multiple IOCs match known LockBit ransomware infrastructure. Historical correlation shows previous reconnaissance activity from the same threat actor group.",
+      "evidence": [
+        { "type": "Malware", "description": "LockBit 3.0 ransomware confirmed via hash match and VT detections (42/72)", "confidence": "High" },
+        { "type": "Data Exfiltration", "description": "Large outbound data transfer to known C2 infrastructure detected", "confidence": "High" },
+        { "type": "Privilege Escalation", "description": "Exploitation of CVE-2023-23397 for local privilege escalation", "confidence": "Medium" }
+      ],
+      "mitre_mapping": [
+        { "technique_id": "T1486", "technique_name": "Data Encrypted for Impact", "tactic": "Impact" },
+        { "technique_id": "T1041", "technique_name": "Exfiltration Over C2 Channel", "tactic": "Exfiltration" },
+        { "technique_id": "T1068", "technique_name": "Exploitation for Privilege Escalation", "tactic": "Privilege Escalation" },
+        { "technique_id": "T1505", "technique_name": "Server Software Component", "tactic": "Persistence" }
+      ],
+      "recommendations": [
+        "Immediately isolate affected database server from network",
+        "Block all known LockBit IOCs at perimeter firewall and proxy",
+        "Initiate ransomware incident response playbook",
+        "Verify backup integrity and prepare restoration procedure",
+        "Rotate all credentials potentially accessed by compromised service account",
+        "Conduct threat hunt for additional compromised hosts using shared IOCs"
+      ],
+      "uncertainties": [
+        "Initial access vector not yet confirmed - phishing vs vulnerability exploitation",
+        "Full scope of data exfiltration unknown pending forensic analysis",
+        "Lateral movement extent unclear - may have reached domain controller"
+      ],
+      "alert_context": {
+        "srcip": "203.0.113.45",
+        "agent_name": "db-prod-01",
+        "agent_ip": "10.0.1.50",
+        "user": "svc_database",
+        "rule_description": "Ransomware file encryption detected",
+        "rule_level": 15
+      }
+    };
+
+    // Risk level configuration
+    const riskConfig = {
+      Critical: { color: '#f85149', label: 'Critical', badgeClass: 'badge-critical' },
+      High: { color: '#f85149', label: 'High', badgeClass: 'badge-high' },
+      Medium: { color: '#d29922', label: 'Medium', badgeClass: 'badge-medium' },
+      Low: { color: '#3fb950', label: 'Low', badgeClass: 'badge-low' }
+    };
+
+    function renderDashboard(data) {
+      const risk = data.risk_assessment;
+      const breakdown = risk.risk_breakdown;
+      const config = riskConfig[risk.risk_level] || riskConfig.Low;
+
+      // Update risk badge
+      const badge = document.getElementById('riskBadge');
+      badge.textContent = risk.risk_level;
+      badge.className = 'badge ' + config.badgeClass;
+
+      // Update score circle
+      const circle = document.getElementById('scoreCircle');
+      circle.style.setProperty('--score', risk.risk_score);
+      circle.style.setProperty('--score-color', config.color);
+      document.getElementById('scoreValue').textContent = risk.risk_score;
+      document.getElementById('scoreLabel').textContent = risk.risk_level;
+
+      // Update confidence badge
+      const confBadge = document.getElementById('confidenceBadge');
+      confBadge.textContent = 'Confidence: ' + risk.confidence;
+      confBadge.className = 'confidence-badge confidence-' + risk.confidence.toLowerCase();
+
+      // Update breakdown bars
+      const components = [
+        { id: 'Severity', value: breakdown.alert_severity, max: 25, fillId: 'fillSeverity', valueId: 'breakdownSeverity' },
+        { id: 'Threat', value: breakdown.threat_intelligence, max: 25, fillId: 'fillThreat', valueId: 'breakdownThreat' },
+        { id: 'Correlation', value: breakdown.behavioral_correlation, max: 20, fillId: 'fillCorrelation', valueId: 'breakdownCorrelation' },
+        { id: 'Asset', value: breakdown.asset_criticality, max: 15, fillId: 'fillAsset', valueId: 'breakdownAsset' },
+        { id: 'Impact', value: breakdown.attack_impact, max: 15, fillId: 'fillImpact', valueId: 'breakdownImpact' }
+      ];
+
+      components.forEach(c => {
+        const pct = (c.value / c.max) * 100;
+        document.getElementById(c.fillId).style.width = pct + '%';
+        document.getElementById(c.valueId).textContent = c.value + ' / ' + c.max;
+      });
+
+      document.getElementById('breakdownTotal').textContent = risk.risk_score + ' / 100';
+
+      // Floor notice
+      if (breakdown.risk_floor_applied && breakdown.risk_floor_applied > 0) {
+        document.getElementById('floorNotice').style.display = 'flex';
+        document.getElementById('floorText').innerHTML = 'Risk floor applied: <strong>' + breakdown.risk_floor_applied + '</strong> (minimum for confirmed activity)';
+      }
+
+      // Alert context
+      const ctx = data.alert_context;
+      const contextHtml = Object.entries(ctx).map(([key, value]) => `
+        <div class="context-item">
+          <div class="context-label">${key.replace(/_/g, ' ')}</div>
+          <div class="context-value">${value || 'N/A'}</div>
+        </div>
+      `).join('');
+      document.getElementById('alertContext').innerHTML = contextHtml;
+
+      // Summary
+      document.getElementById('summaryText').textContent = data.summary;
+
+      // Findings
+      const findingsHtml = data.evidence.map(f => `
+        <div class="finding">
+          <div class="finding-header">
+            <span class="finding-type">${f.type}</span>
+            <span class="finding-confidence confidence-${f.confidence.toLowerCase()}">${f.confidence}</span>
+          </div>
+          <div class="finding-desc">${f.description}</div>
+        </div>
+      `).join('');
+      document.getElementById('findingsList').innerHTML = findingsHtml || '<p style="color: var(--text-muted);">No findings</p>';
+
+      // MITRE
+      const mitreHtml = data.mitre_mapping.map(m => `
+        <div class="mitre-item">
+          <span class="mitre-id">${m.technique_id}</span>
+          <span class="mitre-name">${m.technique_name}</span>
+          <span class="mitre-tactic">${m.tactic}</span>
+        </div>
+      `).join('');
+      document.getElementById('mitreList').innerHTML = mitreHtml || '<p style="color: var(--text-muted);">No MITRE mappings</p>';
+
+      // Recommendations
+      const recHtml = data.recommendations.map((r, i) => `
+        <div class="recommendation">
+          <span class="recommendation-number">${i + 1}</span>
+          <span class="recommendation-text">${r}</span>
+        </div>
+      `).join('');
+      document.getElementById('recommendationsList').innerHTML = recHtml;
+
+      // Uncertainties
+      const uncHtml = data.uncertainties.map(u => `
+        <div class="uncertainty">
+          <svg class="uncertainty-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <span class="uncertainty-text">${u}</span>
+        </div>
+      `).join('');
+      document.getElementById('uncertaintiesList').innerHTML = uncHtml || '<p style="color: var(--text-muted);">No uncertainties reported</p>';
+    }
+
+    // Initialize with sample data
+    renderDashboard(sampleData);
+
+    // For production: fetch from API
+    // fetch('/api/risk-assessment/' + reportId).then(r => r.json()).then(renderDashboard);
+  </script>
+</body>
+</html>
