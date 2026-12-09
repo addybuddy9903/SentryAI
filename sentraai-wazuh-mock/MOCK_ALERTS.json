@@ -1,0 +1,203 @@
+
+[
+  {
+    "timestamp": "2026-12-09T10:00:00Z",
+    "rule": {
+      "id": "5710",
+      "level": 3,
+      "description": "Failed password authentication attempt.",
+      "groups": ["syscheck", "authentication_failures"]
+    },
+    "agent": {
+      "id": "001",
+      "name": "test-agent-01",
+      "ip": "192.168.1.50"
+    },
+    "data": {
+      "srcip": "10.0.0.5",
+      "user": "admin"
+    },
+    "location": "/var/log/auth.log"
+  },
+  {
+    "timestamp": "2026-12-09T10:02:15Z",
+    "rule": {
+      "id": "5710",
+      "level": 5,
+      "description": "Multiple failed SSH login attempts detected.",
+      "groups": ["authentication_failures", "ssh", "brute_force"]
+    },
+    "agent": {
+      "id": "001",
+      "name": "test-agent-01",
+      "ip": "192.168.1.50"
+    },
+    "data": {
+      "srcip": "10.0.0.5",
+      "user": "root"
+    },
+    "location": "/var/log/auth.log"
+  },
+  {
+    "timestamp": "2026-12-09T10:04:30Z",
+    "rule": {
+      "id": "550",
+      "level": 10,
+      "description": "Integrity checksum changed for a critical system file.",
+      "groups": ["syscheck", "file_integrity", "suspicious_activity"]
+    },
+    "agent": {
+      "id": "002",
+      "name": "web-server-01",
+      "ip": "192.168.1.51"
+    },
+    "data": {
+      "file": "/etc/passwd",
+      "user": "root",
+      "sha256": "a3f5c8d9e1b20476"
+    },
+    "location": "syscheck"
+  },
+  {
+    "timestamp": "2026-12-09T10:06:45Z",
+    "rule": {
+      "id": "31151",
+      "level": 12,
+      "description": "SQL injection attempt detected in HTTP request.",
+      "groups": ["web", "attack", "sql_injection"]
+    },
+    "agent": {
+      "id": "002",
+      "name": "web-server-01",
+      "ip": "192.168.1.51"
+    },
+    "data": {
+      "srcip": "203.0.113.45",
+      "url": "/login?id=1' OR '1'='1",
+      "protocol": "HTTP"
+    },
+    "location": "/var/log/nginx/access.log"
+  },
+  {
+    "timestamp": "2026-12-09T10:08:10Z",
+    "rule": {
+      "id": "550",
+      "level": 7,
+      "description": "Unauthorized modification detected in application configuration.",
+      "groups": ["syscheck", "configuration_change"]
+    },
+    "agent": {
+      "id": "003",
+      "name": "database-server-01",
+      "ip": "192.168.1.52"
+    },
+    "data": {
+      "file": "/etc/mysql/my.cnf",
+      "user": "unknown",
+      "srcip": "10.0.0.5"
+    },
+    "location": "syscheck"
+  },
+  {
+    "timestamp": "2026-12-09T10:10:25Z",
+    "rule": {
+      "id": "5760",
+      "level": 8,
+      "description": "Successful SSH login following multiple authentication failures.",
+      "groups": ["authentication_success", "ssh", "suspicious_activity"]
+    },
+    "agent": {
+      "id": "001",
+      "name": "test-agent-01",
+      "ip": "192.168.1.50"
+    },
+    "data": {
+      "srcip": "10.0.0.5",
+      "user": "admin"
+    },
+    "location": "/var/log/auth.log"
+  },
+  {
+    "timestamp": "2026-12-09T10:12:40Z",
+    "rule": {
+      "id": "100210",
+      "level": 14,
+      "description": "Suspicious outbound connection to a known malicious IP.",
+      "groups": ["network", "threat_intel", "malware"]
+    },
+    "agent": {
+      "id": "004",
+      "name": "workstation-01",
+      "ip": "192.168.1.53"
+    },
+    "data": {
+      "srcip": "192.168.1.53",
+      "dstip": "198.51.100.77",
+      "protocol": "TCP",
+      "destination_port": "4444"
+    },
+    "location": "firewall"
+  },
+  {
+    "timestamp": "2026-12-09T10:14:55Z",
+    "rule": {
+      "id": "92032",
+      "level": 6,
+      "description": "Potential privilege escalation through sudo execution.",
+      "groups": ["privilege_escalation", "sudo", "system"]
+    },
+    "agent": {
+      "id": "003",
+      "name": "database-server-01",
+      "ip": "192.168.1.52"
+    },
+    "data": {
+      "user": "developer",
+      "command": "/usr/bin/bash",
+      "parent_process": "sudo"
+    },
+    "location": "/var/log/auth.log"
+  },
+  {
+    "timestamp": "2026-12-09T10:17:20Z",
+    "rule": {
+      "id": "100301",
+      "level": 13,
+      "description": "Suspicious PowerShell execution with encoded command.",
+      "groups": ["windows", "powershell", "execution", "suspicious_activity"]
+    },
+    "agent": {
+      "id": "005",
+      "name": "windows-workstation-01",
+      "ip": "192.168.1.54"
+    },
+    "data": {
+      "user": "SYSTEM",
+      "process": "powershell.exe",
+      "command": "powershell.exe -EncodedCommand SGVsbG9Xb3JsZA==",
+      "parent_process": "winword.exe"
+    },
+    "location": "EventChannel"
+  },
+  {
+    "timestamp": "2026-12-09T10:20:00Z",
+    "rule": {
+      "id": "100450",
+      "level": 15,
+      "description": "Potential malware persistence through unauthorized startup entry.",
+      "groups": ["malware", "persistence", "syscheck", "critical"]
+    },
+    "agent": {
+      "id": "005",
+      "name": "windows-workstation-01",
+      "ip": "192.168.1.54"
+    },
+    "data": {
+      "user": "SYSTEM",
+      "registry_key": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+      "process": "update_service.exe",
+      "sha256": "b7e91a2c4d5f6083"
+    },
+    "location": "EventChannel"
+  }
+]
